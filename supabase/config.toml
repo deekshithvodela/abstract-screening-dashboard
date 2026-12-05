@@ -55,3 +55,9 @@ verify_jwt = true
 [functions.submit-video-file]
 verify_jwt = true
 
+
+[functions.ingest-submission]
+verify_jwt = false
+
+[functions.export-results]
+verify_jwt = false
