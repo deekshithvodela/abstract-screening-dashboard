@@ -83,6 +83,8 @@ Then open **Supabase Dashboard → SQL Editor → New Query**, paste the content
    13. `supabase/migrations/0013_file_types_and_extra_upload.sql`
    14. `supabase/migrations/0014_multi_extra_uploads_and_judge_visibility.sql`
    15. `supabase/migrations/0015_video_file_submission_type.sql`
+   16. `supabase/migrations/0016_chronicles_display_options.sql`
+   17. `supabase/migrations/0017_external_submission_refs.sql`
 3. Finally, run `supabase/seed.sql` in a New Query to create the baseline `node_a` and `node_b` storage slots.
 
 ### Verify Database Setup
@@ -183,7 +185,7 @@ npx supabase functions deploy --use-api
 ```
 *(Or deploy individually with `--use-api`: `verify-access`, `import-participants`, `sync-external-delegates`, `submit-abstract`, `submit-debate-video`, `submit-video-file`, `upload-extra-file`, `update-finalists`, `reopen-submission`, `storage-admin`, `extract-chronicles`.)*
 
-All 11 functions are configured in `supabase/config.toml` with `verify_jwt = true`. In **Supabase Dashboard → Edge Functions**, you should see all 11 listed, along with a **Logs** tab on each function for debugging.
+All 13 functions are configured in `supabase/config.toml`. Eleven keep `verify_jwt = true`; `ingest-submission` and `export-results` (the KRITI bridge, see `docs/kriti-integration.md`) use `verify_jwt = false` and verify an HMAC secret instead. In **Supabase Dashboard → Edge Functions**, you should see all 13 listed, along with a **Logs** tab on each function for debugging.
 
 ---
 
@@ -298,9 +300,9 @@ Viewed in **Supabase Dashboard → Edge Functions → Secrets**.
 
 ### What Are Database Migrations? (Clean Slate vs Future Updates)
 
-The `supabase/migrations/` folder contains **15 numbered SQL scripts (`0001` through `0015`)** that build your database tables, security policies (RLS), blinded judge queries, ranking logic, team fields, extended file validation, and storage tables.
+The `supabase/migrations/` folder contains **17 numbered SQL scripts (`0001` through `0017`)** that build your database tables, security policies (RLS), blinded judge queries, ranking logic, team fields, extended file validation, and storage tables.
 
-- **If you started from a clean slate (Steps 1–8 above):** You already ran **all** migrations (`0001`–`0015`) plus `supabase/seed.sql` in Step 2. You do not need to run them again.
+- **If you started from a clean slate (Steps 1–8 above):** You already ran **all** migrations (`0001`–`0017`) plus `supabase/seed.sql` in Step 2. You do not need to run them again.
 - **If you already have a live deployment and pull new code updates later:**
   1. Pull the latest repository (`git pull`).
   2. Apply **only the new migration files** you haven't run yet:
@@ -328,6 +330,8 @@ The `supabase/migrations/` folder contains **15 numbered SQL scripts (`0001` thr
 | `0013_file_types_and_extra_upload.sql` | Extended upload format support & per-event Additional File Upload (`file_slot`, `slot_heading`, custom Heading Drive subfolder, and updated RPCs) |
 | `0014_multi_extra_uploads_and_judge_visibility.sql` | Multiple additional upload slots (`extra_upload_slots`, `file_slot_key`) and per-slot DB-filtered judge visibility (`judges_can_view`) |
 | `0015_video_file_submission_type.sql` | Adds `video_file` submission type and per-event `video_max_file_size_bytes` / `finals_video_max_file_size_bytes` limits |
+| `0016_chronicles_display_options.sql` | Per-event Kakatiya Chronicles display mode (`chronicles_display_mode`) and round (`chronicles_round`), plus the updated `get_chronicles_submissions` RPC |
+| `0017_external_submission_refs.sql` | External submission references for the KRITI bridge (`external_ref`, `external_source`, unique index) |
 | `supabase/seed.sql` | Inserts standby placeholder rows for `node_a` and `node_b` storage nodes (`ON CONFLICT DO NOTHING`) |
 
 ### Common Troubleshooting

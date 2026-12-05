@@ -18,7 +18,7 @@ function resolveAllowedOrigin(req?: Request): string {
 
 export const corsHeaders: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-kriti-timestamp, x-kriti-signature',
   'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
   'X-Content-Type-Options': 'nosniff',
 };
@@ -27,7 +27,7 @@ export function getCorsHeaders(req?: Request): Record<string, string> {
   const origin = resolveAllowedOrigin(req);
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-kriti-timestamp, x-kriti-signature',
     'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
     'X-Content-Type-Options': 'nosniff',
     ...(origin !== '*' ? { Vary: 'Origin' } : {}),

@@ -3,7 +3,7 @@ import { formatRoundMasterFolder, sanitizeStorageSegment } from '../filename.ts'
 import { StorageNodeRecord, StorageProvider, UploadedObjectResult } from './StorageProvider.ts';
 
 export class GoogleDriveStorageProvider implements StorageProvider {
-  private node: StorageNodeRecord;
+  readonly node: StorageNodeRecord;
   private client: GoogleDriveClient;
   private rootFolderId: string;
 
@@ -158,6 +158,40 @@ export class GoogleDriveStorageProvider implements StorageProvider {
       parents: meta.parents,
       trashed: meta.trashed,
       previewUrl: `https://drive.google.com/file/d/${meta.id}/preview`,
+    };
+  }
+
+  async inspectDriveSource(fileId: string): Promise<{
+    meta: { id: string; name: string; mimeType: string; size: number; parents: string[]; trashed: boolean };
+    parentParents: string[];
+  } | null> {
+    const meta = await this.client.findFileMetadata(fileId);
+    if (!meta) return null;
+    const folder = meta.parents[0] ? await this.client.findFileMetadata(meta.parents[0]) : null;
+    return { meta, parentParents: folder?.parents ?? [] };
+  }
+
+  async copyBlindDocumentFromDrive(params: {
+    eventSlug: string;
+    eventFolderName?: string;
+    submissionRound: string;
+    blindFilename: string;
+    sourceFileId: string;
+  }): Promise<UploadedObjectResult & { mimeType: string; sha256: string | null }> {
+    const eventFolderId = await this.resolveEventRoundFolder(
+      params.submissionRound,
+      params.eventFolderName ?? params.eventSlug,
+    );
+    const copied = await this.client.copyFile(params.sourceFileId, eventFolderId, params.blindFilename);
+    // the copy gets the same view-only preview access every stored submission gets; the KRITI original is untouched
+    await this.client.setAnyoneReaderPermission(copied.id);
+    return {
+      objectPathOrFileId: copied.id,
+      bucketOrFolderId: eventFolderId,
+      previewUrl: `https://drive.google.com/file/d/${copied.id}/preview`,
+      sizeBytes: copied.size,
+      mimeType: copied.mimeType,
+      sha256: copied.sha256,
     };
   }
 

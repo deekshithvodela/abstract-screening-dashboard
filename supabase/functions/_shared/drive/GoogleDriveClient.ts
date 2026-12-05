@@ -530,5 +530,68 @@ export class GoogleDriveClient {
       trashed: Boolean(json.trashed),
     };
   }
-}
 
+  /** Like getFileMetadata, but a missing file is null (a 404 is final; any other failure throws and is retried). */
+  async findFileMetadata(
+    fileId: string,
+    options: { accessToken?: string; fetchFn?: typeof fetch } = {},
+  ): Promise<{ id: string; name: string; mimeType: string; size: number; parents: string[]; trashed: boolean } | null> {
+    const safeId = assertSafeDriveId(fileId, 'file ID');
+    const token = options.accessToken ?? (await this.getAccessToken());
+    const fetchFn = options.fetchFn ?? fetch;
+    const resp = await fetchFn(
+      `https://www.googleapis.com/drive/v3/files/${safeId}?fields=id,name,mimeType,size,parents,trashed&supportsAllDrives=true`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (resp.status === 404) return null;
+    if (!resp.ok) {
+      console.error('[drive] findFileMetadata failed:', resp.status, await resp.text());
+      throw new Error(`Failed to read Drive file metadata (${resp.status})`);
+    }
+    const json = await resp.json();
+    return {
+      id: String(json.id ?? safeId),
+      name: String(json.name ?? ''),
+      mimeType: String(json.mimeType ?? ''),
+      size: Number(json.size ?? 0),
+      parents: Array.isArray(json.parents) ? json.parents.map(String) : [],
+      trashed: Boolean(json.trashed),
+    };
+  }
+
+  /**
+   * Copy a file into a folder inside the same Drive account (files.copy): Google copies the bytes on its side, so
+   * nothing is downloaded and the source keeps its own permissions. Returns the new file with Drive's sha256.
+   */
+  async copyFile(
+    sourceFileId: string,
+    parentFolderId: string,
+    name: string,
+    options: { accessToken?: string; fetchFn?: typeof fetch } = {},
+  ): Promise<{ id: string; name: string; mimeType: string; size: number; sha256: string | null }> {
+    const safeSource = assertSafeDriveId(sourceFileId, 'file ID');
+    const safeParent = assertSafeDriveId(parentFolderId, 'parent folder ID');
+    const token = options.accessToken ?? (await this.getAccessToken());
+    const fetchFn = options.fetchFn ?? fetch;
+    const resp = await fetchFn(
+      `https://www.googleapis.com/drive/v3/files/${safeSource}/copy?fields=id,name,mimeType,size,sha256Checksum&supportsAllDrives=true`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, parents: [safeParent] }),
+      },
+    );
+    if (!resp.ok) {
+      console.error('[drive] copyFile failed:', resp.status, await resp.text());
+      throw new Error(`Failed to copy Drive file (${resp.status})`);
+    }
+    const json = await resp.json();
+    return {
+      id: String(json.id ?? ''),
+      name: String(json.name ?? name),
+      mimeType: String(json.mimeType ?? ''),
+      size: Number(json.size ?? 0),
+      sha256: json.sha256Checksum ? String(json.sha256Checksum).toLowerCase() : null,
+    };
+  }
+}

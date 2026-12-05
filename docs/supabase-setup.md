@@ -4,7 +4,7 @@
 
 ## 1. Primary Supabase Project & Schema Setup
 1. Create a Supabase project (PostgreSQL + Auth + Edge Functions).
-2. Run all **15 SQL migrations** in numeric order via Supabase CLI (`npx supabase db push --remote`) or **SQL Editor**:
+2. Run all **16 SQL migrations** in numeric order via Supabase CLI (`npx supabase db push --remote`) or **SQL Editor**:
    - `supabase/migrations/0001_initial_schema.sql` through `supabase/migrations/0015_video_file_submission_type.sql`
    - Optional baseline node placeholders: `supabase/seed.sql`
 
