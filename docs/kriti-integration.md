@@ -72,7 +72,14 @@ straight to Drive). KRITI uploads videos with Node A's own refresh token, so the
   default; add a slot with `judges_can_view` if they should see it).
 - **Withdrawal** (`"action": "withdrawn"`) archives the submission.
 
-Answers `{ "ok": true, "external_ref": "…", "blind_code": "…", "submission_id": "…" }`.
+Answers `202 { "ok": true, "status": "accepted", "external_ref": "…", "blind_code": "…", "submission_id": "…" }` as soon
+as everything that can refuse the request has passed (signature, payload, event, judging not started, the stated file
+types and sizes, Drive metadata, storage room) and the row is reserved as `uploading`. Downloading the linked files,
+checking their bytes, copying into Drive, archiving the old version and finalising run in the background
+(`EdgeRuntime.waitUntil`). A failure there rolls back like a failed request (copies deleted, the previous version
+restored or the new row removed) and is logged as `kriti_ingest_error` in `audit_logs`. A resend of the same
+`external_ref` while that runs gets `409 IN_PROGRESS`; an `uploading` row older than 10 minutes is taken over by the
+next resend. Withdrawals stay synchronous (`200`).
 
 ## `POST /functions/v1/export-results`
 

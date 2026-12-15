@@ -39,8 +39,12 @@ import {
   selectRoutableStorageNode,
 } from '../_shared/storage/StorageService.ts';
 
+// Supabase Edge Runtime global: keeps the worker alive for a promise after the response is sent. Absent in local runs.
+declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void } | undefined;
+
 const TEXT_MIME = 'text/plain';
-const STALE_UPLOADING_AGE_MS = 5 * 60 * 1000;
+// longer than an Edge Function can run (400 s wall clock), so a live import is never taken over by a resend
+const STALE_UPLOADING_AGE_MS = 10 * 60 * 1000;
 const CROSS_NODE_DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024;
 const EXTRA_FALLBACK_EXTENSIONS = [
   '.pdf',
@@ -139,6 +143,11 @@ function requireSecret(): string {
   return secret;
 }
 
+function isStaleUpload(row: { upload_started_at?: unknown }): boolean {
+  const startedAt = row.upload_started_at ? new Date(String(row.upload_started_at)).getTime() : 0;
+  return !startedAt || Date.now() - startedAt > STALE_UPLOADING_AGE_MS;
+}
+
 function extractExtensionWithLeadingDot(filename: string, fallback = '.bin'): string {
   const match = String(filename ?? '')
     .trim()
@@ -190,6 +199,44 @@ Deno.serve(async (req) => {
   let resolvedEventId: string | null = null;
   let rawSummary: Record<string, unknown> | undefined;
   const copiedDriveFiles: { provider: StorageProvider; id: string }[] = [];
+
+  // Shared by the request's catch and the background import's catch, so a failure after the 202 is undone the same way
+  const rollbackFailedImport = async (err: unknown): Promise<void> => {
+    // Roll back only artifacts created by this failed attempt; never destroy prior finalized submissions
+    for (const c of copiedDriveFiles) {
+      await c.provider.deleteObject(c.id).catch(() => undefined);
+    }
+
+    if (reservedSubmissionId) {
+      try {
+        const adminClient = getAdminClient();
+        if (existingSnapshot) {
+          await adminClient
+            .from('submissions')
+            .update(existingSnapshot)
+            .eq('id', reservedSubmissionId);
+        } else {
+          await adminClient
+            .from('submissions')
+            .delete()
+            .eq('id', reservedSubmissionId)
+            .eq('status', 'uploading');
+        }
+      } catch {
+        // best effort recovery
+      }
+    }
+
+    const code = err instanceof KritiHttpError ? err.code : 'INGEST_FAILED';
+    const message = err instanceof Error ? err.message : 'Ingest failed';
+    await logKritiIngestError({
+      eventId: resolvedEventId,
+      code,
+      message,
+      payload: parsedPayload,
+      rawSummary,
+    });
+  };
 
   try {
     const rawBody = await req.text();
@@ -290,6 +337,17 @@ Deno.serve(async (req) => {
     }
 
     let existing = existingByRef;
+    // A background import whose worker was shut down leaves its row 'uploading'. A fresh one answers IN_PROGRESS below
+    // (so a retry never starts a second import); a stale one is taken over: a row that held a finished version is
+    // treated as that version again, a row that never finished is dropped and re-imported.
+    if (existing && existing.status === 'uploading' && isStaleUpload(existing)) {
+      if (existing.drive_file_id) {
+        existing = { ...existing, status: 'final', is_locked: true };
+      } else {
+        await adminClient.from('submissions').delete().eq('id', existing.id).eq('status', 'uploading');
+        existing = null;
+      }
+    }
     if (!existing && payload.action !== 'withdrawn') {
       const { data: roundRows, error: roundErr } = await adminClient
         .from('submissions')
@@ -320,6 +378,10 @@ Deno.serve(async (req) => {
     if (payload.action === 'withdrawn') {
       if (!existing) {
         return jsonResponse({ ok: true, external_ref: payload.external_ref, status: 'not_found' }, 200, req);
+      }
+      if (existing.status === 'uploading') {
+        // The import is still copying files in the background; archiving now would be overwritten when it finalises
+        throw new KritiHttpError('A submission upload is currently in progress', 409, 'IN_PROGRESS');
       }
       const { error: wErr } = await adminClient
         .from('submissions')
@@ -363,6 +425,9 @@ Deno.serve(async (req) => {
       bytesCount: number;
       sha256: string;
       bytes?: Uint8Array;
+      sourceUrl?: string;
+      acceptedList?: string[];
+      maxAllowed?: number;
       driveSourceFileId?: string;
       driveSource?: { node: StorageNodeRecord; provider: StorageProvider };
     }> = [];
@@ -390,15 +455,11 @@ Deno.serve(async (req) => {
 
     let totalIncoming = 0;
 
+    // Linked files are only checked by their stated name and size here; the bytes are fetched and checked (magic bytes,
+    // size, sha256) in the background import, which rolls back the same way if they fail.
     for (const candidate of linkCandidates) {
       const f = candidate.file;
       const safeUrl = assertSafeExternalFileUrl(f.url as string, allowedHosts);
-      const resp = await fetch(safeUrl.toString());
-      if (!resp.ok) {
-        throw new KritiHttpError(`Could not download ${f.filename} (${resp.status})`, 400, 'FILE_UNAVAILABLE');
-      }
-      const bytes = new Uint8Array(await resp.arrayBuffer());
-      const contentType = resp.headers.get('content-type') ?? f.mime;
 
       const acceptedList =
         candidate.role === 'primary'
@@ -409,9 +470,16 @@ Deno.serve(async (req) => {
           ? Math.max(limits.maxFileBytes, limits.submissionType === 'video_file' ? limits.maxVideoBytes : 0)
           : Math.max(limits.maxFileBytes, limits.maxVideoBytes, 25 * 1024 * 1024);
 
-      const validated = await validateDocumentBytes(bytes, f.filename, contentType, acceptedList, maxAllowed);
-      if (f.sha256 && f.sha256 !== validated.sha256) {
-        throw new KritiHttpError(`${f.filename} checksum mismatch`, 400, 'CHECKSUM_MISMATCH');
+      const statedExtension = extractExtensionWithLeadingDot(f.filename, '');
+      const acceptedNormalized = acceptedList.map((e) => {
+        const clean = e.toLowerCase().trim();
+        return clean.startsWith('.') ? clean : `.${clean}`;
+      });
+      if (!acceptedNormalized.includes(statedExtension)) {
+        throw new KritiHttpError(`${f.filename} is not a format this event accepts`, 400, 'FILE_TYPE_REFUSED');
+      }
+      if (f.bytes > maxAllowed) {
+        throw new KritiHttpError(`${f.filename} exceeds this event's file size limit`, 400, 'FILE_TOO_LARGE');
       }
 
       preparedItems.push({
@@ -420,13 +488,15 @@ Deno.serve(async (req) => {
         slotHeading: candidate.slotHeading,
         itemKey: f.item_key,
         filename: f.filename,
-        extension: validated.extension,
-        mime: validated.mimeType,
-        bytesCount: bytes.length,
-        sha256: validated.sha256,
-        bytes,
+        extension: statedExtension,
+        mime: f.mime,
+        bytesCount: f.bytes,
+        sha256: f.sha256,
+        sourceUrl: safeUrl.toString(),
+        acceptedList,
+        maxAllowed,
       });
-      totalIncoming += bytes.length;
+      totalIncoming += f.bytes;
     }
 
     if (linkCandidates.length === 0 && driveCandidates.length === 0 && payload.texts.length > 0) {
@@ -604,72 +674,131 @@ Deno.serve(async (req) => {
       reservedSubmissionId = inserted.id;
     }
 
-    const existingNames = await collectSiblingSubmissionNames(
-      adminClient,
-      resolvedEventId,
-      payload.round,
-      reservedSubmissionId,
-    );
+    // 6. Answer now: everything that can refuse the request has run and the row is reserved as 'uploading' (a retry
+    // of the same external_ref gets 409 IN_PROGRESS until this finishes). Copying into Drive, archiving and finalising
+    // run after the response; a failure there rolls back exactly as a failed request does (rollbackFailedImport).
+    // The parameters re-bind the reserved ids as plain strings for the closure.
+    const finishImport = async (reservedSubmissionId: string, resolvedEventId: string): Promise<void> => {
+      // Fetch and check the linked files now that the sender has its answer
+      for (const item of preparedItems) {
+        if (!item.sourceUrl) continue;
+        const resp = await fetch(item.sourceUrl);
+        if (!resp.ok) {
+          throw new KritiHttpError(`Could not download ${item.filename} (${resp.status})`, 400, 'FILE_UNAVAILABLE');
+        }
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        const contentType = resp.headers.get('content-type') ?? item.mime;
+        const validated = await validateDocumentBytes(
+          bytes,
+          item.filename,
+          contentType,
+          item.acceptedList ?? [],
+          item.maxAllowed ?? 0,
+        );
+        if (item.sha256 && item.sha256 !== validated.sha256) {
+          throw new KritiHttpError(`${item.filename} checksum mismatch`, 400, 'CHECKSUM_MISMATCH');
+        }
+        totalIncoming += bytes.length - item.bytesCount;
+        item.extension = validated.extension;
+        item.mime = validated.mimeType;
+        item.bytesCount = bytes.length;
+        item.sha256 = validated.sha256;
+        item.bytes = bytes;
+      }
 
-    const eventFolderName = sanitizeStorageSegment(eventName, eventSlug);
-    const stored: Array<{
-      role: 'primary' | 'extra';
-      slotId: string;
-      slotHeading: string | null;
-      itemKey: string;
-      filename: string;
-      extension: string;
-      mime: string;
-      bytes: number;
-      sha256: string;
-      result: { objectPathOrFileId: string; bucketOrFolderId: string; previewUrl: string | null; sizeBytes: number };
-      nodeId: string;
-      structured?: { blocks: unknown[] };
-    }> = [];
+      const existingNames = await collectSiblingSubmissionNames(
+        adminClient,
+        resolvedEventId,
+        payload.round,
+        reservedSubmissionId,
+      );
 
-    for (const item of preparedItems) {
-      const blindFilename = buildSubmissionFilename({
-        title: titleFor(payload, blindCode),
-        delegateName: payload.participant.name,
-        college: payload.participant.college,
-        version,
-        extension: item.extension,
-        blindCode,
-        existingTitles: existingNames,
-      });
+      const eventFolderName = sanitizeStorageSegment(eventName, eventSlug);
+      const stored: Array<{
+        role: 'primary' | 'extra';
+        slotId: string;
+        slotHeading: string | null;
+        itemKey: string;
+        filename: string;
+        extension: string;
+        mime: string;
+        bytes: number;
+        sha256: string;
+        result: { objectPathOrFileId: string; bucketOrFolderId: string; previewUrl: string | null; sizeBytes: number };
+        nodeId: string;
+        structured?: { blocks: unknown[] };
+      }> = [];
 
-      const subfolderName = item.role === 'extra' ? item.slotHeading ?? undefined : undefined;
-      let result: {
-        objectPathOrFileId: string;
-        bucketOrFolderId: string;
-        previewUrl: string | null;
-        sizeBytes: number;
-        mimeType?: string;
-        sha256?: string | null;
-      };
+      for (const item of preparedItems) {
+        const blindFilename = buildSubmissionFilename({
+          title: titleFor(payload, blindCode),
+          delegateName: payload.participant.name,
+          college: payload.participant.college,
+          version,
+          extension: item.extension,
+          blindCode,
+          existingTitles: existingNames,
+        });
 
-      let storedNode = node;
-      let storedProvider = provider;
+        const subfolderName = item.role === 'extra' ? item.slotHeading ?? undefined : undefined;
+        let result: {
+          objectPathOrFileId: string;
+          bucketOrFolderId: string;
+          previewUrl: string | null;
+          sizeBytes: number;
+          mimeType?: string;
+          sha256?: string | null;
+        };
 
-      if (item.driveSourceFileId) {
-        const srcEntry = item.driveSource ?? { node, provider };
-        if (srcEntry.node.id === node.id && provider.copyBlindDocumentFromDrive) {
-          const copied = await provider.copyBlindDocumentFromDrive({
-            eventSlug,
-            eventFolderName,
-            submissionRound: payload.round,
-            subfolderName,
-            blindFilename,
-            sourceFileId: item.driveSourceFileId,
-          });
-          copiedDriveFiles.push({ provider, id: copied.objectPathOrFileId });
-          result = copied;
-        } else if (
-          srcEntry.provider.downloadObjectBytes &&
-          item.bytesCount <= CROSS_NODE_DOWNLOAD_MAX_BYTES
-        ) {
-          // Cross-node transfer from standby Node A onto active Node C
-          const downloadedBytes = await srcEntry.provider.downloadObjectBytes(item.driveSourceFileId);
+        let storedNode = node;
+        let storedProvider = provider;
+
+        if (item.driveSourceFileId) {
+          const srcEntry = item.driveSource ?? { node, provider };
+          if (srcEntry.node.id === node.id && provider.copyBlindDocumentFromDrive) {
+            const copied = await provider.copyBlindDocumentFromDrive({
+              eventSlug,
+              eventFolderName,
+              submissionRound: payload.round,
+              subfolderName,
+              blindFilename,
+              sourceFileId: item.driveSourceFileId,
+            });
+            copiedDriveFiles.push({ provider, id: copied.objectPathOrFileId });
+            result = copied;
+          } else if (
+            srcEntry.provider.downloadObjectBytes &&
+            item.bytesCount <= CROSS_NODE_DOWNLOAD_MAX_BYTES
+          ) {
+            // Cross-node transfer from standby Node A onto active Node C
+            const downloadedBytes = await srcEntry.provider.downloadObjectBytes(item.driveSourceFileId);
+            const uploaded = await provider.uploadBlindDocument({
+              eventSlug,
+              eventFolderName,
+              submissionRound: payload.round,
+              subfolderName,
+              blindFilename,
+              mimeType: item.mime,
+              bytes: downloadedBytes,
+            });
+            copiedDriveFiles.push({ provider, id: uploaded.objectPathOrFileId });
+            result = uploaded;
+          } else {
+            // Large (>50 MB) video stays inside the source Google account's event folder without Edge download
+            storedNode = srcEntry.node;
+            storedProvider = srcEntry.provider;
+            const copied = await storedProvider.copyBlindDocumentFromDrive!({
+              eventSlug,
+              eventFolderName,
+              submissionRound: payload.round,
+              subfolderName,
+              blindFilename,
+              sourceFileId: item.driveSourceFileId,
+            });
+            copiedDriveFiles.push({ provider: storedProvider, id: copied.objectPathOrFileId });
+            result = copied;
+          }
+        } else {
           const uploaded = await provider.uploadBlindDocument({
             eventSlug,
             eventFolderName,
@@ -677,224 +806,184 @@ Deno.serve(async (req) => {
             subfolderName,
             blindFilename,
             mimeType: item.mime,
-            bytes: downloadedBytes,
+            bytes: item.bytes!,
           });
           copiedDriveFiles.push({ provider, id: uploaded.objectPathOrFileId });
           result = uploaded;
-        } else {
-          // Large (>50 MB) video stays inside the source Google account's event folder without Edge download
-          storedNode = srcEntry.node;
-          storedProvider = srcEntry.provider;
-          const copied = await storedProvider.copyBlindDocumentFromDrive!({
-            eventSlug,
-            eventFolderName,
-            submissionRound: payload.round,
-            subfolderName,
-            blindFilename,
-            sourceFileId: item.driveSourceFileId,
-          });
-          copiedDriveFiles.push({ provider: storedProvider, id: copied.objectPathOrFileId });
-          result = copied;
         }
-      } else {
-        const uploaded = await provider.uploadBlindDocument({
-          eventSlug,
-          eventFolderName,
-          submissionRound: payload.round,
-          subfolderName,
-          blindFilename,
-          mimeType: item.mime,
-          bytes: item.bytes!,
+
+        stored.push({
+          role: item.role,
+          slotId: item.slotId,
+          slotHeading: item.slotHeading,
+          itemKey: item.itemKey,
+          filename: item.filename,
+          extension: item.extension,
+          mime: item.mime,
+          bytes: result.sizeBytes || item.bytesCount,
+          sha256: result.sha256 || item.sha256,
+          result,
+          nodeId: storedNode.id,
+          ...(item.role === 'primary' && payload.texts.length > 0
+            ? { structured: structuredContentFor(payload.texts) }
+            : {}),
         });
-        copiedDriveFiles.push({ provider, id: uploaded.objectPathOrFileId });
-        result = uploaded;
       }
 
-      stored.push({
-        role: item.role,
-        slotId: item.slotId,
-        slotHeading: item.slotHeading,
-        itemKey: item.itemKey,
-        filename: item.filename,
-        extension: item.extension,
-        mime: item.mime,
-        bytes: result.sizeBytes || item.bytesCount,
-        sha256: result.sha256 || item.sha256,
-        result,
-        nodeId: storedNode.id,
-        ...(item.role === 'primary' && payload.texts.length > 0
-          ? { structured: structuredContentFor(payload.texts) }
-          : {}),
-      });
-    }
-
-    // 6. Auto-register any unconfigured KRITI extra upload slots onto events.extra_upload_slots
-    const extraStoredItems = stored.filter((s) => s.role === 'extra');
-    if (extraStoredItems.length > 0) {
-      const merged = mergeKritiExtraSlotsIntoEventConfig({
-        existingSlots: event.extra_upload_slots,
-        existingExtraEnabled: Boolean(event.extra_upload_enabled),
-        round: payload.round,
-        incomingExtras: extraStoredItems.map((ex) => ({
-          slotId: ex.slotId,
-          heading: ex.slotHeading ?? ex.itemKey,
-          extension: ex.extension,
-          maxBytes: ex.bytes,
-        })),
-      });
-      if (merged.needsUpdate) {
-        await adminClient
-          .from('events')
-          .update({
-            extra_upload_slots: merged.updatedSlots,
-            extra_upload_enabled: merged.extraUploadEnabled,
-          })
-          .eq('id', resolvedEventId);
+      // 6. Auto-register any unconfigured KRITI extra upload slots onto events.extra_upload_slots
+      const extraStoredItems = stored.filter((s) => s.role === 'extra');
+      if (extraStoredItems.length > 0) {
+        const merged = mergeKritiExtraSlotsIntoEventConfig({
+          existingSlots: event.extra_upload_slots,
+          existingExtraEnabled: Boolean(event.extra_upload_enabled),
+          round: payload.round,
+          incomingExtras: extraStoredItems.map((ex) => ({
+            slotId: ex.slotId,
+            heading: ex.slotHeading ?? ex.itemKey,
+            extension: ex.extension,
+            maxBytes: ex.bytes,
+          })),
+        });
+        if (merged.needsUpdate) {
+          await adminClient
+            .from('events')
+            .update({
+              extra_upload_slots: merged.updatedSlots,
+              extra_upload_enabled: merged.extraUploadEnabled,
+            })
+            .eq('id', resolvedEventId);
+        }
       }
-    }
 
-    // 7. Write submission_files & finalize submission
-    await adminClient
-      .from('submission_files')
-      .update({ is_current: false })
-      .eq('submission_id', reservedSubmissionId);
+      // 7. Write submission_files & finalize submission
+      await adminClient
+        .from('submission_files')
+        .update({ is_current: false })
+        .eq('submission_id', reservedSubmissionId);
 
-    for (const file of stored) {
-      const { error: fileErr } = await adminClient.from('submission_files').insert({
-        submission_id: reservedSubmissionId,
-        storage_node_id: file.nodeId,
-        file_slot: file.role,
-        file_slot_key: file.role === 'primary' ? 'primary' : file.slotId,
-        slot_heading: file.role === 'primary' ? null : file.slotHeading,
-        submission_version: version,
-        bucket_or_folder_id: file.result.bucketOrFolderId,
-        object_path_or_file_id: file.result.objectPathOrFileId,
-        drive_preview_url: file.result.previewUrl,
-        original_filename: file.filename,
-        mime_type: file.mime,
-        file_size_bytes: Math.max(1, file.result.sizeBytes),
-        sha256_checksum: file.sha256,
-        structured_content: file.structured ?? null,
-        structured_status: file.structured ? 'ready' : 'not_applicable',
-        extraction_version: file.structured ? 2 : 1,
-        is_current: true,
+      for (const file of stored) {
+        const { error: fileErr } = await adminClient.from('submission_files').insert({
+          submission_id: reservedSubmissionId,
+          storage_node_id: file.nodeId,
+          file_slot: file.role,
+          file_slot_key: file.role === 'primary' ? 'primary' : file.slotId,
+          slot_heading: file.role === 'primary' ? null : file.slotHeading,
+          submission_version: version,
+          bucket_or_folder_id: file.result.bucketOrFolderId,
+          object_path_or_file_id: file.result.objectPathOrFileId,
+          drive_preview_url: file.result.previewUrl,
+          original_filename: file.filename,
+          mime_type: file.mime,
+          file_size_bytes: Math.max(1, file.result.sizeBytes),
+          sha256_checksum: file.sha256,
+          structured_content: file.structured ?? null,
+          structured_status: file.structured ? 'ready' : 'not_applicable',
+          extraction_version: file.structured ? 2 : 1,
+          is_current: true,
+        });
+        if (fileErr) throw new Error(`file record failed: ${fileErr.message}`);
+      }
+
+      const primary = stored.find((s) => s.role === 'primary') ?? stored[0];
+      const { data: finalRow, error: finErr } = await adminClient
+        .from('submissions')
+        .update({
+          status: 'final',
+          is_locked: true,
+          submitted_at: payload.submitted_at,
+          submission_version: version,
+          drive_file_id: primary.result.objectPathOrFileId,
+          drive_url: primary.result.previewUrl,
+          upload_started_at: null,
+        })
+        .eq('id', reservedSubmissionId)
+        .select('*')
+        .single();
+      if (finErr || !finalRow) throw new Error(`finalise failed: ${finErr?.message ?? 'no row'}`);
+
+      await recordUploadUsageAndThresholds(adminClient, node, reservedSubmissionId, totalIncoming, thresholds);
+
+      // Move superseded Drive files into <Event Folder>/archive/ only after new version succeeded
+      if (version > 1) {
+        await archiveSupersededSubmissionFiles({
+          adminClient,
+          submissionId: reservedSubmissionId,
+          event: { slug: eventSlug, name: eventName },
+          submissionRound: payload.round,
+          keepFileIds: stored.map((s) => s.result.objectPathOrFileId),
+        }).catch((archErr) =>
+          console.warn('[ingest-submission] archive move warning:', archErr),
+        );
+      }
+
+      const uniqueStoredFolders = new Map<string, string>();
+      for (const s of stored) {
+        if (s.result.bucketOrFolderId) {
+          uniqueStoredFolders.set(`${s.nodeId}::${s.result.bucketOrFolderId}`, s.nodeId);
+        }
+      }
+      for (const [key, folderNodeId] of uniqueStoredFolders.entries()) {
+        const folderId = key.split('::')[1];
+        await syncDriveFolderPermissions(adminClient, {
+          nodeId: folderNodeId,
+          eventId: resolvedEventId,
+          folderId,
+        }).catch((syncErr) =>
+          console.warn('[ingest-submission] folder permission sync warning:', syncErr),
+        );
+      }
+
+      await adminClient.from('audit_logs').insert({
+        actor_profile_id: null,
+        action: 'kriti_ingest',
+        entity_type: 'submission',
+        entity_id: reservedSubmissionId,
+        event_id: resolvedEventId,
+        metadata: {
+          external_ref: payload.external_ref,
+          external_source: payload.external_source,
+          event_key: eventSlug,
+          round: payload.round,
+          blind_code: blindCode,
+          version,
+          files: stored.map((s) => ({
+            item: s.itemKey,
+            slot: s.role,
+            slot_id: s.slotId,
+            mime: s.mime,
+            bytes: s.bytes,
+          })),
+          text_reader: stored.some((s) => Boolean(s.structured)),
+        },
       });
-      if (fileErr) throw new Error(`file record failed: ${fileErr.message}`);
-    }
+    };
 
-    const primary = stored.find((s) => s.role === 'primary') ?? stored[0];
-    const { data: finalRow, error: finErr } = await adminClient
-      .from('submissions')
-      .update({
-        status: 'final',
-        is_locked: true,
-        submitted_at: payload.submitted_at,
-        submission_version: version,
-        drive_file_id: primary.result.objectPathOrFileId,
-        drive_url: primary.result.previewUrl,
-        upload_started_at: null,
-      })
-      .eq('id', reservedSubmissionId)
-      .select('*')
-      .single();
-    if (finErr || !finalRow) throw new Error(`finalise failed: ${finErr?.message ?? 'no row'}`);
-
-    await recordUploadUsageAndThresholds(adminClient, node, reservedSubmissionId, totalIncoming, thresholds);
-
-    // Move superseded Drive files into <Event Folder>/archive/ only after new version succeeded
-    if (version > 1) {
-      await archiveSupersededSubmissionFiles({
-        adminClient,
-        submissionId: reservedSubmissionId,
-        event: { slug: eventSlug, name: eventName },
-        submissionRound: payload.round,
-        keepFileIds: stored.map((s) => s.result.objectPathOrFileId),
-      }).catch((archErr) =>
-        console.warn('[ingest-submission] archive move warning:', archErr),
+    if (!reservedSubmissionId) throw new Error('submission reserve failed: no id');
+    if (typeof EdgeRuntime === 'undefined') {
+      // Local runs have no background tasks: import inline, so a failure still reaches the catch below
+      await finishImport(reservedSubmissionId, resolvedEventId);
+    } else {
+      EdgeRuntime.waitUntil(
+        finishImport(reservedSubmissionId, resolvedEventId).catch(async (err) => {
+          console.error('[ingest-submission] background import failed:', err);
+          await rollbackFailedImport(err);
+        }),
       );
     }
-
-    const uniqueStoredFolders = new Map<string, string>();
-    for (const s of stored) {
-      if (s.result.bucketOrFolderId) {
-        uniqueStoredFolders.set(`${s.nodeId}::${s.result.bucketOrFolderId}`, s.nodeId);
-      }
-    }
-    for (const [key, folderNodeId] of uniqueStoredFolders.entries()) {
-      const folderId = key.split('::')[1];
-      await syncDriveFolderPermissions(adminClient, {
-        nodeId: folderNodeId,
-        eventId: resolvedEventId,
-        folderId,
-      }).catch((syncErr) =>
-        console.warn('[ingest-submission] folder permission sync warning:', syncErr),
-      );
-    }
-
-    await adminClient.from('audit_logs').insert({
-      actor_profile_id: null,
-      action: 'kriti_ingest',
-      entity_type: 'submission',
-      entity_id: reservedSubmissionId,
-      event_id: resolvedEventId,
-      metadata: {
-        external_ref: payload.external_ref,
-        external_source: payload.external_source,
-        event_key: eventSlug,
-        round: payload.round,
-        blind_code: blindCode,
-        version,
-        files: stored.map((s) => ({
-          item: s.itemKey,
-          slot: s.role,
-          slot_id: s.slotId,
-          mime: s.mime,
-          bytes: s.bytes,
-        })),
-        text_reader: stored.some((s) => Boolean(s.structured)),
-      },
-    });
 
     return jsonResponse(
-      { ok: true, external_ref: payload.external_ref, blind_code: blindCode, submission_id: finalRow.id },
-      200,
+      {
+        ok: true,
+        status: 'accepted',
+        external_ref: payload.external_ref,
+        blind_code: blindCode,
+        submission_id: reservedSubmissionId,
+      },
+      202,
       req,
     );
   } catch (err) {
-    // Roll back only artifacts created by this failed attempt; never destroy prior finalized submissions
-    for (const c of copiedDriveFiles) {
-      await c.provider.deleteObject(c.id).catch(() => undefined);
-    }
-
-    if (reservedSubmissionId) {
-      try {
-        const adminClient = getAdminClient();
-        if (existingSnapshot) {
-          await adminClient
-            .from('submissions')
-            .update(existingSnapshot)
-            .eq('id', reservedSubmissionId);
-        } else {
-          await adminClient
-            .from('submissions')
-            .delete()
-            .eq('id', reservedSubmissionId)
-            .eq('status', 'uploading');
-        }
-      } catch {
-        // best effort recovery
-      }
-    }
-
-    const code = err instanceof KritiHttpError ? err.code : 'INGEST_FAILED';
-    const message = err instanceof Error ? err.message : 'Ingest failed';
-    await logKritiIngestError({
-      eventId: resolvedEventId,
-      code,
-      message,
-      payload: parsedPayload,
-      rawSummary,
-    });
+    await rollbackFailedImport(err);
 
     if (err instanceof KritiHttpError) {
       return errorResponse(err.message, err.status, err.code, req);
