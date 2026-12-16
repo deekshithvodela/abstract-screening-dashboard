@@ -139,7 +139,9 @@ interface SandboxState {
   externalSources: ExternalDelegateSource[];
 }
 
-function createInitialState(): SandboxState {
+function createInitialState(
+  includeUgPosterDemo = !(import.meta.env as Record<string, unknown>)?.VITEST,
+): SandboxState {
   const now = Date.now();
   const future = new Date(now + 7 * 86_400_000).toISOString();
   const finalsFuture = new Date(now + 14 * 86_400_000).toISOString();
@@ -253,6 +255,186 @@ function createInitialState(): SandboxState {
     },
   ];
 
+  const ugDelegates: Array<{
+    key: string;
+    name: string;
+    email: string;
+    college: string;
+    department: string;
+    blind_code: string;
+    title: string;
+    hasExtra: boolean;
+  }> = [
+    {
+      key: '01',
+      name: 'Ibrahim Bin Mohammed Bajubare',
+      email: 'syedfaraz_uddin14@outlook.com',
+      college: 'Shadan Institute of Medical Sciences',
+      department: 'Oncology',
+      blind_code: 'Q489O',
+      title: 'SUB-YEDFY6',
+      hasExtra: true,
+    },
+    {
+      key: '02',
+      name: 'Mantripragada Adithya',
+      email: 'adithya.mantri@example.edu',
+      college: 'Kakatiya Medical College',
+      department: 'General Medicine',
+      blind_code: 'R50TS',
+      title: 'SUB-84210A',
+      hasExtra: true,
+    },
+    {
+      key: '03',
+      name: 'Masoora Shaema',
+      email: 'masoora.shaema@example.edu',
+      college: 'Osmania Medical College',
+      department: 'Pathology',
+      blind_code: '7VLF0',
+      title: 'SUB-91321B',
+      hasExtra: true,
+    },
+    {
+      key: '04',
+      name: 'Rithika Guntha',
+      email: 'rithika.guntha@example.edu',
+      college: 'Gandhi Medical College',
+      department: 'Pediatrics',
+      blind_code: '71CUW',
+      title: 'SUB-45102C',
+      hasExtra: false,
+    },
+    {
+      key: '05',
+      name: 'VENGALADASU JIGNESH',
+      email: 'jignesh.v@example.edu',
+      college: 'AIIMS Bibinagar',
+      department: 'Surgery',
+      blind_code: 'DDVEV',
+      title: 'SUB-22019D',
+      hasExtra: true,
+    },
+    {
+      key: '06',
+      name: 'Samyuktha Chandana',
+      email: 'samyuktha.c@example.edu',
+      college: 'NIMS Hyderabad',
+      department: 'Dermatology',
+      blind_code: 'X2U12',
+      title: 'SUB-67810E',
+      hasExtra: false,
+    },
+    {
+      key: '07',
+      name: 'Godula Sravanthi',
+      email: 'sravanthi.g@example.edu',
+      college: 'Kakatiya Medical College',
+      department: 'Obstetrics & Gynecology',
+      blind_code: 'O2ACK',
+      title: 'SUB-78214F',
+      hasExtra: true,
+    },
+    {
+      key: '08',
+      name: 'Amrutha Patnam',
+      email: 'amrutha.p@example.edu',
+      college: 'Deccan College of Medical Sciences',
+      department: 'Neurology',
+      blind_code: 'OFACD',
+      title: 'SUB-39401G',
+      hasExtra: false,
+    },
+    {
+      key: '09',
+      name: 'Sai Laasya Reddy',
+      email: 'sailaasya.r@example.edu',
+      college: 'Apollo Institute of Medical Sciences',
+      department: 'Cardiology',
+      blind_code: 'DOGDF',
+      title: 'SUB-55012H',
+      hasExtra: true,
+    },
+    {
+      key: '10',
+      name: 'Syed Abdul Rafee',
+      email: 'abdul.rafee@example.edu',
+      college: 'Shadan Institute of Medical Sciences',
+      department: 'Pulmonology',
+      blind_code: '4G7FE',
+      title: 'SUB-11298J',
+      hasExtra: false,
+    },
+    {
+      key: '11',
+      name: 'Rasa Pravallika',
+      email: 'pravallika.r@example.edu',
+      college: 'MNR Medical College',
+      department: 'Psychiatry',
+      blind_code: '5NQJ4',
+      title: 'SUB-66421K',
+      hasExtra: false,
+    },
+    {
+      key: '12',
+      name: 'Deshini Vineethna',
+      email: 'vineethna.d@example.edu',
+      college: 'Chalmeda Anand Rao Institute',
+      department: 'Ophthalmology',
+      blind_code: 'OODVC',
+      title: 'SUB-90211L',
+      hasExtra: false,
+    },
+    {
+      key: '13',
+      name: 'G. Pallavi',
+      email: 'pallavi.g@example.edu',
+      college: 'Prathima Institute of Medical Sciences',
+      department: 'Orthopedics',
+      blind_code: 'ROVWW',
+      title: 'SUB-33490M',
+      hasExtra: false,
+    },
+    {
+      key: '14',
+      name: 'MOHAMMED ABDUL MURDI KHAN',
+      email: 'abdul.murdi@example.edu',
+      college: 'Owaisi Hospital & Research Centre',
+      department: 'Emergency Medicine',
+      blind_code: 'QL1FR',
+      title: 'SUB-74018N',
+      hasExtra: false,
+    },
+    {
+      key: '15',
+      name: 'Varamada Akshitha',
+      email: 'akshitha.v@example.edu',
+      college: 'Kamineni Academy of Medical Sciences',
+      department: 'Microbiology',
+      blind_code: 'WLLX4',
+      title: 'SUB-88931P',
+      hasExtra: false,
+    },
+  ];
+
+  if (includeUgPosterDemo) {
+    for (const d of ugDelegates) {
+      profiles.push({
+        id: `prof-ug-${d.key}`,
+        auth_user_id: null,
+        email: d.email,
+        full_name: d.name,
+        phone: `90000100${d.key}`,
+        college: d.college,
+        department: d.department,
+        is_platform_admin: false,
+        is_active: true,
+        last_login_at: null,
+        created_at: new Date().toISOString(),
+      });
+    }
+  }
+
   const events: EventRecord[] = [
     {
       id: 'ev-kriti',
@@ -332,6 +514,51 @@ function createInitialState(): SandboxState {
       allow_cross_judge_scores: false,
       created_at: new Date().toISOString(),
     },
+    ...(includeUgPosterDemo
+      ? [
+          {
+            id: 'ev-ug-poster',
+            slug: 'ug-poster-case-presentation',
+            name: 'UG Poster: Case Presentation',
+            description:
+              '15-delegate local sandbox case study & poster showcase with Attestation & Archive folders',
+            round_mode: 'prelims_and_finals' as const,
+            submission_type: 'document' as const,
+            preview_mode: 'drive_preview' as const,
+            expose_in_chronicles: true,
+            chronicles_display_mode: 'image' as const,
+            chronicles_round: 'prelims' as const,
+            requires_abstract_title: false,
+            requires_department: false,
+            accepted_extensions: ['.pdf', '.doc', '.docx'],
+            max_file_size_bytes: 10 * 1024 * 1024,
+            submission_deadline: future,
+            finals_submission_open: true,
+            finals_submission_type: 'document' as const,
+            finals_accepted_extensions: ['.pdf'],
+            finals_max_file_size_bytes: 10 * 1024 * 1024,
+            finals_deadline: finalsFuture,
+            extra_upload_enabled: true,
+            extra_upload_slots: [
+              {
+                id: 'attestation',
+                heading: 'Attestation',
+                description: 'Institutional clearance / attestation certificate',
+                required: false,
+                judges_can_view: false,
+                include_in_prelims: true,
+                include_in_finals: true,
+                accepted_extensions: ['.pdf', '.png', '.jpg', '.jpeg'],
+                max_file_size_bytes: 10 * 1024 * 1024,
+              },
+            ],
+            status: 'active' as const,
+            allow_reevaluation: true,
+            allow_cross_judge_scores: false,
+            created_at: new Date().toISOString(),
+          },
+        ]
+      : []),
   ];
 
   const registrations: Array<EventRegistration & { profile_id: string }> = [
@@ -433,6 +660,22 @@ function createInitialState(): SandboxState {
       finalist_note: null,
       events: events[0],
     },
+    ...(includeUgPosterDemo
+      ? ugDelegates.map((d, idx) => ({
+          id: `reg-ug-${d.key}`,
+          event_id: 'ev-ug-poster',
+          profile_id: `prof-ug-${d.key}`,
+          registration_source: 'import' as const,
+          status: 'active' as const,
+          is_finalist: idx < 3,
+          finalist_published: idx === 0,
+          finalist_published_at: idx === 0 ? new Date().toISOString() : null,
+          finalist_selected_at: idx < 3 ? new Date().toISOString() : null,
+          finalist_selection_method: idx < 3 ? ('individual' as const) : null,
+          finalist_note: null,
+          events: events[3],
+        }))
+      : []),
   ];
 
   const roles: SandboxState['roles'] = [
@@ -490,6 +733,28 @@ function createInitialState(): SandboxState {
       events: events[1],
       profiles: profiles[2],
     },
+    ...(includeUgPosterDemo
+      ? [
+          {
+            id: 'role-j-ug',
+            event_id: 'ev-ug-poster',
+            profile_id: 'prof-judge',
+            role: 'judge' as const,
+            is_active: true,
+            events: events[3],
+            profiles: profiles[1],
+          },
+          {
+            id: 'role-th-ug',
+            event_id: 'ev-ug-poster',
+            profile_id: 'prof-head',
+            role: 'team_head' as const,
+            is_active: true,
+            events: events[3],
+            profiles: profiles[2],
+          },
+        ]
+      : []),
   ];
 
   const rubrics: RubricVersion[] = [
@@ -593,6 +858,73 @@ function createInitialState(): SandboxState {
         },
       ],
     },
+    ...(includeUgPosterDemo
+      ? [
+          {
+            id: 'rub-ug-poster',
+            event_id: 'ev-ug-poster',
+            submission_round: 'prelims' as const,
+            version_number: 1,
+            title: 'UG Poster Case Evaluation Rubric (1–10)',
+            is_active: true,
+            created_at: new Date().toISOString(),
+            judging_criteria: [
+              {
+                id: 'crit-ug-1',
+                rubric_version_id: 'rub-ug-poster',
+                name: 'Clinical Relevance',
+                description: null,
+                criterion_type: 'numeric_scale' as const,
+                min_score: 1,
+                max_score: 10,
+                weight: 1,
+                is_mandatory: true,
+                comment_required: false,
+                sort_order: 0,
+              },
+              {
+                id: 'crit-ug-2',
+                rubric_version_id: 'rub-ug-poster',
+                name: 'Diagnostic Workup',
+                description: null,
+                criterion_type: 'numeric_scale' as const,
+                min_score: 1,
+                max_score: 10,
+                weight: 1,
+                is_mandatory: true,
+                comment_required: false,
+                sort_order: 1,
+              },
+              {
+                id: 'crit-ug-3',
+                rubric_version_id: 'rub-ug-poster',
+                name: 'Case Management & Outcome',
+                description: null,
+                criterion_type: 'numeric_scale' as const,
+                min_score: 1,
+                max_score: 10,
+                weight: 1,
+                is_mandatory: true,
+                comment_required: false,
+                sort_order: 2,
+              },
+              {
+                id: 'crit-ug-4',
+                rubric_version_id: 'rub-ug-poster',
+                name: 'Presentation & Literature',
+                description: null,
+                criterion_type: 'numeric_scale' as const,
+                min_score: 1,
+                max_score: 10,
+                weight: 1,
+                is_mandatory: true,
+                comment_required: false,
+                sort_order: 3,
+              },
+            ],
+          },
+        ]
+      : []),
   ];
 
   const submissions: SandboxState['submissions'] = [
@@ -739,6 +1071,42 @@ function createInitialState(): SandboxState {
         },
       ],
     },
+    ...(includeUgPosterDemo
+      ? ugDelegates.map((d, idx) => ({
+          id: `sub-ug-${d.key}`,
+          event_id: 'ev-ug-poster',
+          participant_id: `prof-ug-${d.key}`,
+          submission_round: 'prelims' as const,
+          title: d.title,
+          department: d.department,
+          blind_code: d.blind_code,
+          status: idx < 4 ? ('evaluation_completed' as const) : ('final' as const),
+          submission_version: idx % 3 === 0 ? 2 : 1,
+          is_locked: true,
+          drive_file_id: `1DemoPosterFile_${d.key}`,
+          drive_folder_id: '1DemoPosterPrelimsFolder',
+          drive_url: 'about:blank',
+          submitted_at: new Date(now - (15 - idx) * 1800_000).toISOString(),
+          reopen_reason: null,
+          original_filename: `${d.name} - ${d.college}.pdf`,
+          file_size_bytes: 540_000 + idx * 24_000,
+          structured_status: 'not_applicable' as const,
+          structured_content: null,
+          extra_files: d.hasExtra
+            ? [
+                {
+                  slot_key: 'attestation',
+                  heading: 'Attestation',
+                  drive_file_id: `1DemoAttestation_${d.key}`,
+                  drive_folder_id: '1DemoPosterAttestationFolder',
+                  drive_preview_url: `https://drive.google.com/file/d/1DemoAttestation_${d.key}/preview`,
+                  original_filename: `${d.name} - Attestation.pdf`,
+                  file_size_bytes: 215_000,
+                },
+              ]
+            : [],
+        }))
+      : []),
   ];
 
   const evaluations: SandboxState['evaluations'] = [
@@ -793,6 +1161,25 @@ function createInitialState(): SandboxState {
         { criterion_id: 'crit-k4', score_numeric: 6, score_label: null, comment: null },
       ],
     },
+    ...(includeUgPosterDemo
+      ? ugDelegates.slice(0, 4).map((d, idx) => ({
+          id: `eval-ug-${idx + 1}`,
+          submission_id: `sub-ug-${d.key}`,
+          judge_profile_id: 'prof-judge',
+          rubric_version_id: 'rub-ug-poster',
+          version_number: 1,
+          is_active: true,
+          total_weighted_score: 34 - idx * 2,
+          overall_comment: `Scored sample case report #${idx + 1}.`,
+          submitted_at: new Date(now - (5 - idx) * 900_000).toISOString(),
+          scores: [
+            { criterion_id: 'crit-ug-1', score_numeric: 9 - (idx % 2), score_label: null, comment: null },
+            { criterion_id: 'crit-ug-2', score_numeric: 8, score_label: null, comment: null },
+            { criterion_id: 'crit-ug-3', score_numeric: 9 - idx, score_label: null, comment: null },
+            { criterion_id: 'crit-ug-4', score_numeric: 8, score_label: null, comment: null },
+          ],
+        }))
+      : []),
   ];
 
   const storageOverview: StorageOverviewResponse = {
@@ -1686,7 +2073,7 @@ export const localSandbox = {
           submission_round: s.submission_round,
           blind_code: s.blind_code,
           title: s.title,
-          department: s.department,
+          department: ev.requires_department !== false ? s.department : null,
           status: s.status,
           submission_type: round === 'finals' ? ev.finals_submission_type : ev.submission_type,
           preview_mode: ev.preview_mode,
@@ -1754,7 +2141,10 @@ export const localSandbox = {
           participant_email: p.email,
           phone: p.phone,
           college: p.college,
-          department: s.department ?? normalizeDepartment(p.department) ?? p.department,
+          department:
+            ev.requires_department !== false
+              ? (s.department ?? normalizeDepartment(p.department) ?? p.department)
+              : null,
           team_id: reg?.team_id ?? null,
           team_name: reg?.team_name ?? null,
           team_role: reg?.team_role ?? null,
@@ -1834,6 +2224,7 @@ export const localSandbox = {
 
   fetchJudgeScores(eventId: string, round: SubmissionRound): JudgeScoreRow[] {
     const profile = requireSandboxEventRole(eventId, 'judge');
+    const ev = state.events.find((e) => e.id === eventId);
     return state.evaluations
       .filter((e) => {
         const sub = state.submissions.find((s) => s.id === e.submission_id);
@@ -1851,7 +2242,7 @@ export const localSandbox = {
           submission_id: sub.id,
           blind_code: sub.blind_code,
           title: sub.title,
-          department: sub.department,
+          department: ev?.requires_department !== false ? sub.department : null,
           is_own_evaluation: true,
           judge_label: 'You',
           version_number: e.version_number,
@@ -2026,36 +2417,42 @@ export const localSandbox = {
       return { ...item, rank };
     });
 
-    return withRanks.map((item) => ({
-      rank_position: item.rank,
-      is_tied:
-        item.avg !== null && withRanks.filter((x) => x.rank === item.rank).length > 1,
-      submission_id: item.s.id,
-      registration_id: item.reg?.id ?? null,
-      participant_id: item.p.id,
-      participant_name: item.p.full_name,
-      participant_email: item.p.email,
-      college: item.p.college,
-      department: item.s.department ?? normalizeDepartment(item.p.department) ?? item.p.department,
-      team_id: item.reg?.team_id ?? null,
-      team_name: item.reg?.team_name ?? null,
-      team_members: item.reg?.team_members ?? null,
-      blind_code: item.s.blind_code,
-      title: item.s.title,
-      submission_status: item.s.status,
-      submitted_at: item.s.submitted_at,
-      evaluations_count: item.evals.length,
-      avg_weighted_score: item.avg,
-      total_score_sum: item.scores.reduce((a, b) => a + b, 0),
-      min_score: item.scores.length > 0 ? Math.min(...item.scores) : null,
-      max_score: item.scores.length > 0 ? Math.max(...item.scores) : null,
-      is_finalist: Boolean(item.reg?.is_finalist),
-      finalist_published: Boolean(item.reg?.finalist_published),
-      finalist_published_at: item.reg?.finalist_published_at ?? null,
-      finalist_selection_method: item.reg?.finalist_selection_method ?? null,
-      finalist_selected_at: item.reg?.finalist_selected_at ?? null,
-      criterion_averages: [],
-    }));
+    return withRanks.map((item) => {
+      const ev = state.events.find((e) => e.id === item.s.event_id);
+      return {
+        rank_position: item.rank,
+        is_tied:
+          item.avg !== null && withRanks.filter((x) => x.rank === item.rank).length > 1,
+        submission_id: item.s.id,
+        registration_id: item.reg?.id ?? null,
+        participant_id: item.p.id,
+        participant_name: item.p.full_name,
+        participant_email: item.p.email,
+        college: item.p.college,
+        department:
+          ev?.requires_department !== false
+            ? (item.s.department ?? normalizeDepartment(item.p.department) ?? item.p.department)
+            : null,
+        team_id: item.reg?.team_id ?? null,
+        team_name: item.reg?.team_name ?? null,
+        team_members: item.reg?.team_members ?? null,
+        blind_code: item.s.blind_code,
+        title: item.s.title,
+        submission_status: item.s.status,
+        submitted_at: item.s.submitted_at,
+        evaluations_count: item.evals.length,
+        avg_weighted_score: item.avg,
+        total_score_sum: item.scores.reduce((a, b) => a + b, 0),
+        min_score: item.scores.length > 0 ? Math.min(...item.scores) : null,
+        max_score: item.scores.length > 0 ? Math.max(...item.scores) : null,
+        is_finalist: Boolean(item.reg?.is_finalist),
+        finalist_published: Boolean(item.reg?.finalist_published),
+        finalist_published_at: item.reg?.finalist_published_at ?? null,
+        finalist_selection_method: item.reg?.finalist_selection_method ?? null,
+        finalist_selected_at: item.reg?.finalist_selected_at ?? null,
+        criterion_averages: [],
+      };
+    });
   },
 
   fetchChroniclesSubmissions(
@@ -2092,7 +2489,10 @@ export const localSandbox = {
           participant_name: p?.full_name ?? 'Unknown',
           participant_email: p?.email ?? '',
           college: p?.college ?? null,
-          department: s.department ?? normalizeDepartment(p?.department) ?? p?.department ?? null,
+          department:
+            ev.requires_department !== false
+              ? (s.department ?? normalizeDepartment(p?.department) ?? p?.department ?? null)
+              : null,
           team_id: reg?.team_id ?? null,
           team_name: reg?.team_name ?? null,
           team_members: reg?.team_members ?? null,
@@ -2736,34 +3136,51 @@ export const localSandbox = {
 
   getTeamHeadDriveFolders(eventId: string, round: SubmissionRound): TeamHeadDriveFolder[] {
     requireSandboxEventRole(eventId, 'team_head');
-    const ev = state.events.find((e) => e.id === eventId);
-    const roundLabel = round === 'finals' ? 'Finals' : 'Prelims';
     const seen = new Set<string>();
     const folders: TeamHeadDriveFolder[] = [];
 
+    let primaryIndex = 0;
     for (const s of state.submissions) {
       if (s.event_id === eventId && s.submission_round === round && s.drive_folder_id && !seen.has(s.drive_folder_id)) {
         seen.add(s.drive_folder_id);
+        primaryIndex += 1;
         folders.push({
           folder_id: s.drive_folder_id,
-          label: `${roundLabel} / ${ev?.name ?? 'Event'} Folder`,
+          label: primaryIndex === 1 ? 'Active Submissions' : `Active Submissions (Earlier ${primaryIndex})`,
           scope: 'event_round',
           node_name: 'Google Drive Node A (Primary)',
         });
       }
+    }
+
+    const extraCounts = new Map<string, number>();
+    for (const s of state.submissions) {
       if (s.event_id === eventId && s.submission_round === round) {
         for (const ef of s.extra_files ?? []) {
           if (ef.drive_folder_id && !seen.has(ef.drive_folder_id)) {
             seen.add(ef.drive_folder_id);
+            const baseHeading = ef.heading.trim() || 'Additional File';
+            const nextCount = (extraCounts.get(baseHeading.toLowerCase()) ?? 0) + 1;
+            extraCounts.set(baseHeading.toLowerCase(), nextCount);
             folders.push({
               folder_id: ef.drive_folder_id,
-              label: `${roundLabel} / ${ev?.name ?? 'Event'} / ${ef.heading}`,
-              scope: 'event_round',
+              label: nextCount === 1 ? baseHeading : `${baseHeading} (Earlier ${nextCount})`,
+              scope: 'extra',
               node_name: 'Google Drive Node A (Primary)',
             });
           }
         }
       }
+    }
+
+    if (eventId === 'ev-ug-poster' && folders.length > 0 && !seen.has('1DemoPosterArchiveFolder')) {
+      seen.add('1DemoPosterArchiveFolder');
+      folders.push({
+        folder_id: '1DemoPosterArchiveFolder',
+        label: 'Archive (Older Versions)',
+        scope: 'archive',
+        node_name: 'Google Drive Node A (Primary)',
+      });
     }
 
     return folders;
@@ -2917,7 +3334,8 @@ export const localSandbox = {
     const width = 1600;
     const height = 2260;
 
-    if (typeof document !== 'undefined') {
+    const isJsdom = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
+    if (typeof document !== 'undefined' && !isJsdom) {
       const canvas = document.createElement('canvas');
       canvas.width = width;
       canvas.height = height;
@@ -2987,6 +3405,202 @@ export const localSandbox = {
         width,
         height,
         filename: `${sub.blind_code}_page_1.png`,
+        pngBlob: fallbackBlob,
+        objectUrl,
+      },
+    ];
+  },
+
+  async renderScreeningFilePreview(
+    submissionId: string,
+    slotKey = 'primary',
+  ): Promise<
+    Array<{
+      pageNumber: number;
+      totalPages: number;
+      width: number;
+      height: number;
+      filename: string;
+      pngBlob: Blob;
+      objectUrl: string;
+    }>
+  > {
+    const sub = state.submissions.find((s) => s.id === submissionId);
+    if (!sub) throw new Error('Submission not found');
+    const ev = state.events.find((e) => e.id === sub.event_id);
+    const width = 1600;
+    const height = 2260;
+
+    const isJsdom = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
+    if (typeof document !== 'undefined' && !isJsdom) {
+      const renderPage = async (
+        pageNumber: number,
+        totalPages: number,
+        sections: Array<{ heading?: string; lines: string[]; small?: boolean }>,
+      ) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+
+        ctx.fillStyle = '#134252';
+        ctx.font = 'bold 28px sans-serif';
+        ctx.fillText(
+          `${ev?.name ?? 'Submission'} • Submission ${sub.blind_code}${slotKey !== 'primary' ? ` (${slotKey})` : ''}`,
+          104,
+          106,
+        );
+        ctx.fillStyle = '#64748b';
+        ctx.font = '24px sans-serif';
+        ctx.fillText(`Page ${pageNumber} of ${totalPages}`, width - 250, 106);
+
+        ctx.strokeStyle = '#d1e5e8';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(104, 130);
+        ctx.lineTo(width - 104, 130);
+        ctx.stroke();
+
+        let y = 200;
+        for (const sec of sections) {
+          if (sec.heading) {
+            ctx.fillStyle = '#0f172a';
+            ctx.font = 'bold 34px sans-serif';
+            ctx.fillText(sec.heading, 104, y);
+            y += 50;
+          }
+          ctx.fillStyle = sec.small ? '#334155' : '#1e293b';
+          ctx.font = sec.small ? '26px sans-serif' : '29px sans-serif';
+          const maxW = width - 208;
+          for (const paragraph of sec.lines) {
+            const words = paragraph.split(/\s+/);
+            let current = '';
+            for (const word of words) {
+              const candidate = current ? `${current} ${word}` : word;
+              if (ctx.measureText(candidate).width > maxW && current) {
+                ctx.fillText(current, 104, y);
+                y += sec.small ? 38 : 42;
+                current = word;
+              } else {
+                current = candidate;
+              }
+            }
+            if (current) {
+              ctx.fillText(current, 104, y);
+              y += sec.small ? 42 : 48;
+            }
+          }
+          y += 28;
+        }
+
+        const pngBlob = await new Promise<Blob>((resolve) => {
+          canvas.toBlob(
+            (b) => resolve(b ?? new Blob(['PNG'], { type: 'image/png' })),
+            'image/png',
+          );
+        });
+        const objectUrl =
+          typeof URL.createObjectURL === 'function' ? URL.createObjectURL(pngBlob) : 'about:blank';
+        return {
+          pageNumber,
+          totalPages,
+          width,
+          height,
+          filename: `Submission_${sub.blind_code}_page_${pageNumber}.png`,
+          pngBlob,
+          objectUrl,
+        };
+      };
+
+      const isExtra = slotKey !== 'primary';
+      const page1Sections = isExtra
+        ? [
+            {
+              heading: `${slotKey.toUpperCase()} — Institutional Clearance Document`,
+              lines: [
+                `Reference Code: Submission ${sub.blind_code} (${sub.submission_round})`,
+                `Department Specialty: ${sub.department ?? 'Clinical Sciences'}`,
+                'This additional compliance upload verifies departmental approval and academic clearance for clinical case study presentation.',
+              ],
+            },
+          ]
+        : [
+            {
+              heading: 'When Clinical Presentation Masks the Underlying Syndrome',
+              lines: [
+                `Submission ${sub.blind_code} • Department: ${sub.department ?? 'General Medicine'}`,
+              ],
+            },
+            {
+              heading: '1. Introduction',
+              lines: [
+                'Multisystem inflammatory and lymphoproliferative disorders often mimic malignancy at initial clinical presentation, leading to diagnostic delay unless histopathology and cytokine profiling are correlated early.',
+              ],
+            },
+            {
+              heading: '2. Patient & Clinical Summary',
+              lines: [
+                'Age: 61 years • Chief Complaint: Progressive bilateral parotid and cervical swelling over 14 months with intermittent low-grade fever and unexplained weight loss.',
+                'Examination revealed symmetrical firm cervical adenopathy without hepatosplenomegaly. Initial steroid therapy yielded transient partial reduction followed by prompt rebound.',
+              ],
+            },
+            {
+              heading: '3. Investigations & Management',
+              lines: [
+                'PET-CT demonstrated metabolically active bilateral parotid enlargement and supraclavicular lymphadenopathy mimicking nodal lymphoma. Excisional lymph node biopsy demonstrated regressed germinal centers with onion-skinning mantle zones, hyaline vascular follicles, and hyperplastic plasma cell sheets negative for granuloma or Hodgkin Reed-Sternberg cells.',
+              ],
+            },
+          ];
+
+      const page2Sections = isExtra
+        ? []
+        : [
+            {
+              heading: '4. Treatment Course & Follow-up',
+              lines: [
+                'After negative viral serology (HHV-8 / HIV), systemic inflammatory markers normalized following targeted biologic immunotherapy combined with tapered corticosteroid induction.',
+                'At 6-month follow-up, repeat imaging confirmed complete metabolic resolution across all previously avid cervical and supraclavicular nodal stations.',
+              ],
+            },
+            {
+              heading: '5. Clinical Inference',
+              lines: [
+                'Early excisional tissue biopsy remains essential to distinguish multicentric reactive disorders from salivary gland neoplasms and nodal lymphomas before initiating cytotoxic regimens.',
+              ],
+            },
+            {
+              heading: '6. References',
+              small: true,
+              lines: [
+                '1. Fajgenbaum DC et al. International evidence-based consensus diagnostic criteria for HHV-8-negative/idiopathic multicentric Castleman disease. Blood. 2017;129(12):1646-1657.',
+                '2. Van Rhee F et al. International treatment guidelines and long-term outcomes analysis. Haematologica. 2024;109(4):1122-1135.',
+              ],
+            },
+          ];
+
+      const totalPages = page2Sections.length > 0 ? 2 : 1;
+      const p1 = await renderPage(1, totalPages, page1Sections);
+      const p2 = page2Sections.length > 0 ? await renderPage(2, totalPages, page2Sections) : null;
+      const pages = [p1, p2].filter((p): p is NonNullable<typeof p> => p !== null);
+      if (pages.length > 0) return pages;
+    }
+
+    const fallbackBlob = new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], {
+      type: 'image/png',
+    });
+    const objectUrl =
+      typeof URL.createObjectURL === 'function' ? URL.createObjectURL(fallbackBlob) : 'about:blank';
+    return [
+      {
+        pageNumber: 1,
+        totalPages: 1,
+        width,
+        height,
+        filename: `Submission_${sub.blind_code}_page_1.png`,
         pngBlob: fallbackBlob,
         objectUrl,
       },
@@ -3093,6 +3707,10 @@ export const localSandbox = {
       failed: 0,
       results: [],
     };
+  },
+
+  seedUgPosterDemo(): void {
+    state = createInitialState(true);
   },
 };
 

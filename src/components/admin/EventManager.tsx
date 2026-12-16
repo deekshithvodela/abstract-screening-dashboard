@@ -149,7 +149,7 @@ export function EventManager({ onNavigateTab }: EventManagerProps) {
     useState<ChroniclesDisplayMode>('structured_text');
   const [chroniclesRound, setChroniclesRound] = useState<SubmissionRound>('prelims');
   const [requiresTitle, setRequiresTitle] = useState(true);
-  const [requiresDepartment, setRequiresDepartment] = useState(true);
+  const [requiresDepartment, setRequiresDepartment] = useState(false);
   const [maxMb, setMaxMb] = useState(5);
   const [videoMaxMb, setVideoMaxMb] = useState(100);
   const [acceptedExtensions, setAcceptedExtensions] = useState<string[]>(DEFAULT_DOCUMENT_EXTENSIONS);
@@ -299,7 +299,7 @@ export function EventManager({ onNavigateTab }: EventManagerProps) {
     setChroniclesDisplayMode('structured_text');
     setChroniclesRound('prelims');
     setRequiresTitle(true);
-    setRequiresDepartment(true);
+    setRequiresDepartment(false);
     setMaxMb(5);
     setVideoMaxMb(100);
     setAcceptedExtensions(DEFAULT_DOCUMENT_EXTENSIONS);

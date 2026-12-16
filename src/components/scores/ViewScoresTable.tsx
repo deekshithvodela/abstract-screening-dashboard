@@ -102,7 +102,7 @@ export function ViewScoresTable() {
         const matchesQuery =
           sub.participant_name.toLowerCase().includes(q) ||
           sub.participant_email.toLowerCase().includes(q) ||
-          (sub.department ?? '').toLowerCase().includes(q) ||
+          (showDepartment && (sub.department ?? '').toLowerCase().includes(q)) ||
           (sub.blind_code ?? '').toLowerCase().includes(q) ||
           sub.title.toLowerCase().includes(q);
         if (!matchesQuery) continue;
@@ -135,14 +135,16 @@ export function ViewScoresTable() {
     });
   }, [oversightRows, search, statusFilter, judgeFilter, sortAsc]);
 
+  const showDepartment = selectedEvent?.requires_department !== false;
+  const showOversightTitleColumn = selectedEvent?.requires_abstract_title !== false;
+
   const filteredJudgeRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = judgeRows.filter((r) => {
       if (!q) return true;
       return (
         r.blind_code.toLowerCase().includes(q) ||
-        (r.department ?? '').toLowerCase().includes(q) ||
-        r.title.toLowerCase().includes(q)
+        (showDepartment && (r.department ?? '').toLowerCase().includes(q))
       );
     });
     return [...list].sort((a, b) =>
@@ -150,7 +152,7 @@ export function ViewScoresTable() {
         ? Number(a.total_weighted_score) - Number(b.total_weighted_score)
         : Number(b.total_weighted_score) - Number(a.total_weighted_score),
     );
-  }, [judgeRows, search, sortAsc]);
+  }, [judgeRows, search, sortAsc, showDepartment]);
 
   const handleExport = () => {
     if (!selectedEvent) return;
@@ -159,8 +161,8 @@ export function ViewScoresTable() {
           'Blind Code',
           'Participant Name',
           'Email',
-          'Department',
-          'Abstract Title',
+          ...(showDepartment ? ['Department'] : []),
+          ...(showOversightTitleColumn ? ['Abstract Title'] : []),
           'Judge',
           ...criteria.map((c) => c.name),
           'Total Score',
@@ -168,8 +170,7 @@ export function ViewScoresTable() {
         ]
       : [
           'Blind Code',
-          'Department',
-          'Abstract Title',
+          ...(showDepartment ? ['Department'] : []),
           'Judge',
           ...criteria.map((c) => c.name),
           'Total Score',
@@ -183,8 +184,8 @@ export function ViewScoresTable() {
             sub.blind_code,
             sub.participant_name,
             sub.participant_email,
-            sub.department ?? '',
-            sub.title,
+            ...(showDepartment ? [sub.department ?? ''] : []),
+            ...(showOversightTitleColumn ? [sub.title] : []),
             judgeFilter !== 'all'
               ? `Pending (${judgeOptions.find((j) => j.id === judgeFilter)?.name ?? 'Judge'})`
               : 'Pending',
@@ -197,8 +198,8 @@ export function ViewScoresTable() {
             sub.blind_code,
             sub.participant_name,
             sub.participant_email,
-            sub.department ?? '',
-            sub.title,
+            ...(showDepartment ? [sub.department ?? ''] : []),
+            ...(showOversightTitleColumn ? [sub.title] : []),
             ev.judge_name,
             ...criteria.map((c) => {
               const m = ev.scores.find((s) => s.criterion_id === c.id);
@@ -213,8 +214,7 @@ export function ViewScoresTable() {
       for (const r of filteredJudgeRows) {
         rows.push([
           r.blind_code,
-          r.department ?? '',
-          r.title,
+          ...(showDepartment ? [r.department ?? ''] : []),
           r.judge_label,
           ...criteria.map((c) => {
             const m = r.scores.find((s) => s.criterion_id === c.id);
@@ -227,6 +227,21 @@ export function ViewScoresTable() {
 
     downloadCsv(`${selectedEvent.slug}_${selectedRound}_scores.csv`, headers, rows);
   };
+
+  const renderBlindCodeLink = (submissionId: string, blindCode: string) => (
+    <button
+      type="button"
+      className="plasma-code-chip"
+      onClick={() => navigate(`/screening?submissionId=${submissionId}&round=${selectedRound}`)}
+      style={{
+        cursor: 'pointer',
+        border: '1px solid var(--primary-border, var(--border))',
+      }}
+      title={`Open Submission ${blindCode} in Screening Workspace`}
+    >
+      {blindCode}
+    </button>
+  );
 
   const renderTitleLink = (submissionId: string, title: string) => (
     <button
@@ -295,9 +310,21 @@ export function ViewScoresTable() {
       <div style={{ display: 'flex', gap: '10px', marginBottom: '14px', flexWrap: 'wrap' }}>
         <input
           className="input"
-          aria-label={canSeeIdentities ? 'Filter scores by name, email, blind code, or title' : 'Filter scores by blind code or title'}
+          aria-label={
+            canSeeIdentities
+              ? 'Filter scores by name, email, blind code, or title'
+              : showDepartment
+                ? 'Filter scores by blind code or department'
+                : 'Filter scores by blind code'
+          }
           style={{ flex: '1 1 min(100%, 220px)', maxWidth: '100%' }}
-          placeholder={canSeeIdentities ? 'Filter by name, email, blind code, title...' : 'Filter by blind code or title...'}
+          placeholder={
+            canSeeIdentities
+              ? 'Filter by name, email, blind code, title...'
+              : showDepartment
+                ? 'Filter by blind code or department...'
+                : 'Filter by blind code...'
+          }
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
@@ -353,8 +380,8 @@ export function ViewScoresTable() {
                 <th>Blind Code</th>
                 <th>Participant</th>
                 <th>Email</th>
-                <th>Department</th>
-                <th className="col-title">Abstract Title</th>
+                {showDepartment && <th>Department</th>}
+                {showOversightTitleColumn && <th className="col-title">Abstract Title</th>}
                 <th>Judge</th>
                 {criteria.map((c) => (
                   <th key={c.id} className="col-score">
@@ -369,13 +396,13 @@ export function ViewScoresTable() {
               {displayedOversightRows.map(({ submission: sub, evaluation: ev }) =>
                 !ev ? (
                   <tr key={`${sub.submission_id}-pending-${judgeFilter}`}>
-                    <td>
-                      <span className="plasma-code-chip">{sub.blind_code}</span>
-                    </td>
+                    <td>{renderBlindCodeLink(sub.submission_id, sub.blind_code)}</td>
                     <td>{sub.participant_name}</td>
                     <td>{sub.participant_email}</td>
-                    <td>{sub.department ?? '—'}</td>
-                    <td className="col-title">{renderTitleLink(sub.submission_id, sub.title)}</td>
+                    {showDepartment && <td>{sub.department ?? '—'}</td>}
+                    {showOversightTitleColumn && (
+                      <td className="col-title">{renderTitleLink(sub.submission_id, sub.title)}</td>
+                    )}
                     <td style={{ color: 'var(--text-muted)' }}>—</td>
                     {criteria.map((c) => (
                       <td key={c.id} className="col-score">
@@ -389,13 +416,13 @@ export function ViewScoresTable() {
                   </tr>
                 ) : (
                   <tr key={ev.evaluation_id}>
-                    <td>
-                      <span className="plasma-code-chip">{sub.blind_code}</span>
-                    </td>
+                    <td>{renderBlindCodeLink(sub.submission_id, sub.blind_code)}</td>
                     <td>{sub.participant_name}</td>
                     <td>{sub.participant_email}</td>
-                    <td>{sub.department ?? '—'}</td>
-                    <td className="col-title">{renderTitleLink(sub.submission_id, sub.title)}</td>
+                    {showDepartment && <td>{sub.department ?? '—'}</td>}
+                    {showOversightTitleColumn && (
+                      <td className="col-title">{renderTitleLink(sub.submission_id, sub.title)}</td>
+                    )}
                     <td>
                       {ev.judge_name} (v{ev.version_number})
                     </td>
@@ -418,7 +445,10 @@ export function ViewScoresTable() {
               )}
               {displayedOversightRows.length === 0 && (
                 <tr>
-                  <td colSpan={criteria.length + 8} style={{ textAlign: 'center', padding: '20px' }}>
+                  <td
+                    colSpan={criteria.length + 6 + (showDepartment ? 1 : 0) + (showOversightTitleColumn ? 1 : 0)}
+                    style={{ textAlign: 'center', padding: '20px' }}
+                  >
                     No matching evaluations found.
                   </td>
                 </tr>
@@ -432,8 +462,7 @@ export function ViewScoresTable() {
             <thead>
               <tr>
                 <th>Blind Code</th>
-                <th>Department</th>
-                <th className="col-title">Abstract Title</th>
+                {showDepartment && <th>Department</th>}
                 <th>Evaluator</th>
                 {criteria.map((c) => (
                   <th key={c.id} className="col-score">
@@ -448,11 +477,8 @@ export function ViewScoresTable() {
             <tbody>
               {filteredJudgeRows.map((r) => (
                 <tr key={r.evaluation_id}>
-                  <td>
-                    <span className="plasma-code-chip">{r.blind_code}</span>
-                  </td>
-                  <td>{r.department ?? '—'}</td>
-                  <td className="col-title">{renderTitleLink(r.submission_id, r.title)}</td>
+                  <td>{renderBlindCodeLink(r.submission_id, r.blind_code)}</td>
+                  {showDepartment && <td>{r.department ?? '—'}</td>}
                   <td>
                     {r.judge_label} (v{r.version_number})
                   </td>
@@ -491,7 +517,7 @@ export function ViewScoresTable() {
               ))}
               {filteredJudgeRows.length === 0 && (
                 <tr>
-                  <td colSpan={criteria.length + 7} style={{ textAlign: 'center', padding: '20px' }}>
+                  <td colSpan={criteria.length + 5 + (showDepartment ? 1 : 0)} style={{ textAlign: 'center', padding: '20px' }}>
                     No evaluations recorded yet.
                   </td>
                 </tr>

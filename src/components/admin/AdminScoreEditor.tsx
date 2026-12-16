@@ -129,6 +129,8 @@ export function AdminScoreEditor() {
   };
 
   const criteria = rubric?.judging_criteria ?? [];
+  const activeEvent = events.find((e) => e.id === eventId) ?? null;
+  const showDepartment = activeEvent?.requires_department !== false;
 
   const handleSave = async () => {
     if (!editing) return;
@@ -296,7 +298,7 @@ export function AdminScoreEditor() {
               <tr>
                 <th>Blind Code</th>
                 <th>Participant</th>
-                <th>Department</th>
+                {showDepartment && <th>Department</th>}
                 <th className="col-title">Abstract Title</th>
                 <th>Judge</th>
                 {criteria.map((c) => (
@@ -316,7 +318,7 @@ export function AdminScoreEditor() {
                     <span className="plasma-code-chip">{row.submission.blind_code}</span>
                   </td>
                   <td>{row.submission.participant_name}</td>
-                  <td>{row.submission.department ?? '—'}</td>
+                  {showDepartment && <td>{row.submission.department ?? '—'}</td>}
                   <td className="col-title">
                     <div className="title-clamp-3" title={row.submission.title}>
                       {row.submission.title}
@@ -354,7 +356,7 @@ export function AdminScoreEditor() {
               ))}
               {filteredRows.length === 0 && (
                 <tr>
-                  <td colSpan={criteria.length + 8} style={{ textAlign: 'center', padding: '18px' }}>
+                  <td colSpan={criteria.length + 7 + (showDepartment ? 1 : 0)} style={{ textAlign: 'center', padding: '18px' }}>
                     {rows.length === 0
                       ? 'No submitted evaluations found for this event round.'
                       : 'No evaluations match the selected judge or search query.'}

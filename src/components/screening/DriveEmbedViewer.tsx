@@ -1,14 +1,34 @@
-import { useEffect, useState } from 'react';
+import { PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ExternalLink, Maximize2, Minimize2, AlertCircle } from 'lucide-react';
+import { ExternalLink, Maximize2, Minimize2 } from 'lucide-react';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
+import { fetchScreeningFileMedia } from '../../services/evaluationService';
 import { buildDriveOpenUrl, buildDrivePreviewUrl } from '../../utils/driveUrl';
+import type { RenderedPosterImage } from '../../utils/pdfToImages';
 
 interface DriveEmbedViewerProps {
   previewUrl: string | null;
   fileId: string | null;
   title: string;
   isVideo?: boolean;
+  hideExternalLink?: boolean;
+  screeningMediaContext?: {
+    submissionId: string;
+    slotKey?: string;
+  } | null;
+}
+
+type NativeMediaPayload =
+  | { kind: 'pages'; pages: RenderedPosterImage[] }
+  | { kind: 'image'; objectUrl: string }
+  | { kind: 'text'; text: string };
+
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 4;
+const DOUBLE_TAP_ZOOM = 2.25;
+
+function clampZoom(value: number): number {
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 1000) / 1000));
 }
 
 export function DriveEmbedViewer({
@@ -16,73 +36,366 @@ export function DriveEmbedViewer({
   fileId,
   title,
   isVideo = false,
+  hideExternalLink = false,
+  screeningMediaContext = null,
 }: DriveEmbedViewerProps) {
-  const [loading, setLoading] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
+  const [iframeLoaded, setIframeLoaded] = useState(false);
+  const [nativeStatus, setNativeStatus] = useState<'idle' | 'loading' | 'ready' | 'fallback'>(
+    () => (screeningMediaContext?.submissionId && !isVideo ? 'loading' : 'fallback'),
+  );
+  const [nativePayload, setNativePayload] = useState<NativeMediaPayload | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [dragging, setDragging] = useState(false);
+
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+
+  const pinchRef = useRef<{
+    dist: number;
+    startZoom: number;
+  } | null>(null);
+
+  const tapRef = useRef<{
+    time: number;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
 
   useBodyScrollLock(fullscreen);
 
-  const resolvedPreview = previewUrl ?? (fileId ? buildDrivePreviewUrl(fileId) : null);
-  const openUrl = fileId ? buildDriveOpenUrl(fileId) : resolvedPreview;
+  const mediaSubmissionId = screeningMediaContext?.submissionId ?? null;
+  const mediaSlotKey = screeningMediaContext?.slotKey ?? 'primary';
+
+  const resolvedPreview =
+    previewUrl ?? (fileId ? buildDrivePreviewUrl(fileId) : null);
+  const resolvedOpen =
+    !hideExternalLink && fileId
+      ? buildDriveOpenUrl(fileId)
+      : !hideExternalLink
+        ? resolvedPreview
+        : null;
 
   useEffect(() => {
-    setLoading(true);
-  }, [resolvedPreview]);
+    setIframeLoaded(false);
+    setZoom(1);
+    if (stageRef.current) {
+      stageRef.current.scrollLeft = 0;
+      stageRef.current.scrollTop = 0;
+    }
+  }, [resolvedPreview, fileId, mediaSubmissionId, mediaSlotKey]);
+
+  useEffect(() => {
+    if (!mediaSubmissionId || isVideo || !fileId) {
+      setNativeStatus('fallback');
+      setNativePayload(null);
+      return;
+    }
+
+    let cancelled = false;
+    const revokeQueue: string[] = [];
+
+    setNativeStatus('loading');
+    setNativePayload(null);
+
+    (async () => {
+      try {
+        const res = await fetchScreeningFileMedia(mediaSubmissionId, mediaSlotKey);
+        if (cancelled) {
+          for (const page of res.sandboxImages ?? []) {
+            if (page.objectUrl.startsWith('blob:')) URL.revokeObjectURL(page.objectUrl);
+          }
+          return;
+        }
+
+        if (res.sandboxImages && res.sandboxImages.length > 0) {
+          for (const page of res.sandboxImages) {
+            if (page.objectUrl.startsWith('blob:')) revokeQueue.push(page.objectUrl);
+          }
+          setNativePayload({ kind: 'pages', pages: res.sandboxImages });
+          setNativeStatus('ready');
+          return;
+        }
+
+        const ctype = (res.contentType || '').toLowerCase();
+        if (ctype.includes('pdf')) {
+          const { renderPdfBytesToHighResImages } = await import('../../utils/pdfToImages');
+          const pages = await renderPdfBytesToHighResImages(res.bytes, title);
+          if (cancelled) {
+            for (const page of pages) {
+              if (page.objectUrl.startsWith('blob:')) URL.revokeObjectURL(page.objectUrl);
+            }
+            return;
+          }
+          for (const page of pages) {
+            if (page.objectUrl.startsWith('blob:')) revokeQueue.push(page.objectUrl);
+          }
+          setNativePayload({ kind: 'pages', pages });
+          setNativeStatus('ready');
+          return;
+        }
+
+        if (ctype.startsWith('image/')) {
+          const blob = new Blob([res.bytes.slice()], { type: ctype });
+          const objectUrl = URL.createObjectURL(blob);
+          revokeQueue.push(objectUrl);
+          setNativePayload({ kind: 'image', objectUrl });
+          setNativeStatus('ready');
+          return;
+        }
+
+        if (ctype.startsWith('text/')) {
+          const text = new TextDecoder('utf-8').decode(res.bytes);
+          setNativePayload({ kind: 'text', text });
+          setNativeStatus('ready');
+          return;
+        }
+
+        setNativeStatus('fallback');
+      } catch {
+        if (!cancelled) {
+          setNativePayload(null);
+          setNativeStatus('fallback');
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      for (const u of revokeQueue) {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          // Ignore already revoked URLs
+        }
+      }
+    };
+  }, [mediaSubmissionId, mediaSlotKey, isVideo, fileId, title]);
 
   useEffect(() => {
     if (!fullscreen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setFullscreen(false);
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setFullscreen(false);
+      }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
   }, [fullscreen]);
 
-  if (!resolvedPreview) {
+  const applyZoomAnchored = useCallback(
+    (nextZoomRaw: number, clientX?: number, clientY?: number) => {
+      const prevZoom = zoomRef.current;
+      const nextZoom = clampZoom(nextZoomRaw);
+      if (nextZoom === prevZoom) return;
+
+      const stage = stageRef.current;
+      zoomRef.current = nextZoom;
+      setZoom(nextZoom);
+
+      if (!stage) return;
+
+      const rect = stage.getBoundingClientRect();
+      const focalX = clientX !== undefined ? clientX - rect.left : rect.width / 2;
+      const focalY = clientY !== undefined ? clientY - rect.top : rect.height / 2;
+      const anchorContentX = stage.scrollLeft + focalX;
+      const anchorContentY = stage.scrollTop + focalY;
+      const ratio = nextZoom / prevZoom;
+
+      requestAnimationFrame(() => {
+        if (!stageRef.current) return;
+        if (nextZoom <= 1.001) {
+          stageRef.current.scrollLeft = 0;
+          return;
+        }
+        stageRef.current.scrollLeft = Math.max(0, anchorContentX * ratio - focalX);
+        stageRef.current.scrollTop = Math.max(0, anchorContentY * ratio - focalY);
+      });
+    },
+    [],
+  );
+
+  // Lock out browser pinch/ctrl+wheel zoom on the outer preview panel & fullscreen shell
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+
+    const guardTouchMove = (e: TouchEvent) => {
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+      }
+    };
+
+    const guardWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+      }
+    };
+
+    box.addEventListener('touchmove', guardTouchMove, { passive: false });
+    box.addEventListener('wheel', guardWheel, { passive: false });
+    return () => {
+      box.removeEventListener('touchmove', guardTouchMove);
+      box.removeEventListener('wheel', guardWheel);
+    };
+  }, [fullscreen]);
+
+  // Capture pinch, Ctrl/trackpad wheel, and double-tap inside the native preview stage
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || nativeStatus !== 'ready') return;
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        pinchRef.current = {
+          dist: Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY),
+          startZoom: zoomRef.current,
+        };
+        tapRef.current = null;
+        return;
+      }
+
+      if (e.touches.length === 1) {
+        const touch = e.touches[0];
+        const now = Date.now();
+        const prev = tapRef.current;
+        if (
+          prev &&
+          now - prev.time < 280 &&
+          Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 28
+        ) {
+          tapRef.current = null;
+          e.preventDefault();
+          applyZoomAnchored(
+            zoomRef.current > 1.05 ? MIN_ZOOM : DOUBLE_TAP_ZOOM,
+            touch.clientX,
+            touch.clientY,
+          );
+        } else {
+          tapRef.current = { time: now, x: touch.clientX, y: touch.clientY };
+        }
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchRef.current && pinchRef.current.dist > 0) {
+        e.preventDefault();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const nextDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+        const targetZoom = pinchRef.current.startZoom * (nextDist / pinchRef.current.dist);
+        applyZoomAnchored(targetZoom, midX, midY);
+      }
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        pinchRef.current = null;
+      }
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const factor = Math.exp(-e.deltaY * 0.008);
+        applyZoomAnchored(zoomRef.current * factor, e.clientX, e.clientY);
+      }
+    };
+
+    stage.addEventListener('touchstart', handleTouchStart, { passive: false });
+    stage.addEventListener('touchmove', handleTouchMove, { passive: false });
+    stage.addEventListener('touchend', handleTouchEnd, { passive: true });
+    stage.addEventListener('touchcancel', handleTouchEnd, { passive: true });
+    stage.addEventListener('wheel', handleWheel, { passive: false });
+
+    return () => {
+      stage.removeEventListener('touchstart', handleTouchStart);
+      stage.removeEventListener('touchmove', handleTouchMove);
+      stage.removeEventListener('touchend', handleTouchEnd);
+      stage.removeEventListener('touchcancel', handleTouchEnd);
+      stage.removeEventListener('wheel', handleWheel);
+    };
+  }, [nativeStatus, fullscreen, applyZoomAnchored]);
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0 || zoomRef.current <= 1.01) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      scrollLeft: stage.scrollLeft,
+      scrollTop: stage.scrollTop,
+    };
+    setDragging(true);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    const stage = stageRef.current;
+    if (!drag || !stage || drag.pointerId !== e.pointerId) return;
+    stage.scrollLeft = drag.scrollLeft - (e.clientX - drag.startX);
+    stage.scrollTop = drag.scrollTop - (e.clientY - drag.startY);
+  };
+
+  const handlePointerEnd = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.pointerId === e.pointerId) {
+      dragRef.current = null;
+      setDragging(false);
+    }
+  };
+
+  if (!resolvedPreview && !fileId) {
     return (
-      <div
-        style={{
-          height: '100%',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '32px',
-          textAlign: 'center',
-          color: 'var(--text-muted)',
-          gap: '10px',
-        }}
-      >
-        <AlertCircle size={28} />
-        <div>Unable to preview this submission. No Drive preview URL is available.</div>
+      <div className="alert warning">
+        No Google Drive preview URL is attached to this submission yet.
       </div>
     );
   }
 
-  const viewerContent = (
+  const useNativeViewer = nativeStatus === 'loading' || (nativeStatus === 'ready' && nativePayload !== null);
+  const isZoomed = zoom > 1.01;
+
+  const viewerBox = (
     <div
-      className={`preview-frame-box${isVideo ? ' is-video' : ''}${fullscreen ? ' fullscreen' : ''}`}
+      ref={boxRef}
+      className={`preview-frame-box ${fullscreen ? 'fullscreen' : ''} ${isVideo ? 'is-video' : ''}`}
+      data-testid="drive-embed-viewer"
     >
       <div className="preview-frame-toolbar">
         <div className="preview-frame-toolbar-actions">
-          {openUrl && (
+          {resolvedOpen && (
             <a
-              href={openUrl}
+              href={resolvedOpen}
               target="_blank"
               rel="noopener noreferrer"
               className="btn btn-sm"
-              title="Open in Google Drive"
             >
-              <ExternalLink size={13} aria-hidden="true" />
-              {isVideo ? 'Open in Drive' : 'Pop Out'}
+              <ExternalLink size={14} aria-hidden="true" />{' '}
+              {fullscreen ? 'Pop Out' : 'Open in Drive'}
             </a>
           )}
           <button
             type="button"
             className={`btn btn-sm ${fullscreen ? 'btn-primary' : ''}`}
-            onClick={() => setFullscreen((v) => !v)}
+            onClick={() => setFullscreen((f) => !f)}
             aria-label={fullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-            title={fullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
           >
             {fullscreen ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
             {fullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
@@ -90,33 +403,99 @@ export function DriveEmbedViewer({
         </div>
       </div>
 
-      <div className="preview-frame-stage">
-        {loading && (
-          <div className="preview-frame-loading">
-            <div className="spinner" />
-            <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-              {isVideo
-                ? 'Loading Google Drive video player (processing delays may occur for newly uploaded videos)...'
-                : 'Loading file preview...'}
-            </p>
-          </div>
-        )}
+      {useNativeViewer ? (
+        <div
+          ref={stageRef}
+          className={`preview-frame-stage preview-zoom-stage ${isZoomed ? 'is-zoomed' : ''} ${dragging ? 'is-dragging' : ''} ${fullscreen ? 'is-fullscreen' : ''}`}
+          data-zoom={zoom.toFixed(2)}
+          onDoubleClick={(e) =>
+            applyZoomAnchored(zoomRef.current > 1.05 ? MIN_ZOOM : DOUBLE_TAP_ZOOM, e.clientX, e.clientY)
+          }
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+        >
+          {nativeStatus === 'loading' && (
+            <div className="preview-frame-loading" role="status" aria-live="polite">
+              <div className="spinner" aria-hidden="true" />
+              <span>Preparing crisp document view…</span>
+            </div>
+          )}
 
-        <iframe
-          key={resolvedPreview}
-          src={resolvedPreview}
-          title={title}
-          allow="autoplay; fullscreen"
-          allowFullScreen
-          onLoad={() => setLoading(false)}
-        />
-      </div>
+          {nativeStatus === 'ready' && nativePayload && (
+            <div
+              className="preview-zoom-canvas"
+              style={{
+                width: `${zoom * 100}%`,
+                minWidth: `${zoom * 100}%`,
+              }}
+            >
+              {nativePayload.kind === 'pages' &&
+                nativePayload.pages.map((page) => (
+                  <div
+                    key={`${page.pageNumber}-${page.filename}`}
+                    className="preview-native-sheet"
+                  >
+                    <img
+                      src={page.objectUrl}
+                      alt={`${title} — Page ${page.pageNumber}`}
+                      width={page.width}
+                      height={page.height}
+                      draggable={false}
+                      style={{ width: '100%', height: 'auto', display: 'block' }}
+                    />
+                  </div>
+                ))}
+
+              {nativePayload.kind === 'image' && (
+                <div className="preview-native-sheet">
+                  <img
+                    src={nativePayload.objectUrl}
+                    alt={title}
+                    draggable={false}
+                    style={{ width: '100%', height: 'auto', display: 'block' }}
+                  />
+                </div>
+              )}
+
+              {nativePayload.kind === 'text' && (
+                <pre className="preview-native-text">{nativePayload.text}</pre>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="preview-frame-stage">
+          {!iframeLoaded && (
+            <div className="preview-frame-loading" role="status" aria-live="polite">
+              <div className="spinner" aria-hidden="true" />
+              <span>Loading embedded document from Google Drive…</span>
+            </div>
+          )}
+          {hideExternalLink && !isVideo && (
+            <div
+              className="preview-blind-top-shield"
+              aria-hidden="true"
+              title="Blinded judge mode"
+            />
+          )}
+          {resolvedPreview && (
+            <iframe
+              src={resolvedPreview}
+              title={title}
+              allow="autoplay; fullscreen"
+              onLoad={() => setIframeLoaded(true)}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 
   if (fullscreen && typeof document !== 'undefined') {
-    return createPortal(viewerContent, document.body);
+    return createPortal(viewerBox, document.body);
   }
-  return viewerContent;
-}
 
+  return viewerBox;
+}

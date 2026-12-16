@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookmarkCheck, ExternalLink, FolderOpen, PlayCircle } from 'lucide-react';
+import { Archive, BookmarkCheck, ChevronDown, ChevronRight, ExternalLink, FolderOpen, PlayCircle } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { isVideoSubmissionType } from '../../config/fileTypes';
 import { useAuth } from '../../hooks/useAuth';
@@ -53,7 +53,20 @@ export function ScreeningWorkspace() {
   const [lastViewedSubmissionId, setLastViewedSubmissionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isMobileCompact, setIsMobileCompact] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 768 : false,
+  );
+  const [mobileDriveFoldersOpen, setMobileDriveFoldersOpen] = useState(false);
+  const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
   const autoPositionedContextRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const handleResize = () => {
+      setIsMobileCompact(window.innerWidth <= 768);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   const resumeStorageKey =
     profile && selectedEvent
@@ -132,7 +145,7 @@ export function ScreeningWorkspace() {
         const tq = items as TeamHeadSubmissionItem[];
         setTeamHeadQueue(tq);
         setJudgeQueue([]);
-        setTeamHeadDriveFolders(driveFolders.filter((folder) => folder.scope === 'event_round'));
+        setTeamHeadDriveFolders(driveFolders);
         const targetSubId = searchParams.get('submissionId');
         if (targetSubId) {
           const matchedIdx = tq.findIndex((i) => i.submission_id === targetSubId);
@@ -164,7 +177,10 @@ export function ScreeningWorkspace() {
 
   useEffect(() => {
     setPreviewFileSlot('primary');
+    setMobileDetailsOpen(false);
   }, [currentItem?.submission_id]);
+
+  const showDepartment = selectedEvent?.requires_department !== false;
 
   useEffect(() => {
     if (viewMode === 'judge' && resumeStorageKey && currentItem) {
@@ -315,38 +331,96 @@ export function ScreeningWorkspace() {
         <div
           className="card"
           style={{
-            padding: '10px 16px',
+            padding: '10px 14px',
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '10px',
+            flexDirection: 'column',
+            gap: '8px',
           }}
         >
-          <span style={{ fontSize: '13px', fontWeight: 600 }}>
-            Google Drive Folders ({selectedEvent.name} •{' '}
-            {selectedRound === 'finals' ? 'Finals' : 'Prelims'}):
-          </span>
-          {teamHeadDriveFolders.length > 0 ? (
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-              {teamHeadDriveFolders.map((folder) => (
-                <a
-                  key={`${folder.scope}-${folder.folder_id}`}
-                  href={buildDriveFolderUrl(folder.folder_id)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-sm"
-                >
-                  <FolderOpen size={14} /> {folder.label} <ExternalLink size={12} />
-                </a>
-              ))}
-            </div>
+          {isMobileCompact ? (
+            <button
+              type="button"
+              aria-expanded={mobileDriveFoldersOpen}
+              onClick={() => setMobileDriveFoldersOpen((o) => !o)}
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                color: 'var(--text)',
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', fontWeight: 700 }}>
+                <FolderOpen size={14} color="var(--primary)" />
+                Google Drive Folders ({teamHeadDriveFolders.length})
+              </span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                {selectedRound === 'finals' ? 'Finals' : 'Prelims'}
+                {mobileDriveFoldersOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+              </span>
+            </button>
           ) : (
-            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-              No files uploaded to Drive for this round yet — once submissions arrive (or Admin runs
-              Sync Folder Access under Storage Nodes), clickable event folder links appear here.
-            </span>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '6px',
+              }}
+            >
+              <span style={{ fontSize: '12.5px', fontWeight: 700 }}>
+                Google Drive Folders
+              </span>
+              <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                {selectedEvent.name} • {selectedRound === 'finals' ? 'Finals' : 'Prelims'}
+              </span>
+            </div>
           )}
+
+          {(!isMobileCompact || mobileDriveFoldersOpen) &&
+            (teamHeadDriveFolders.length > 0 ? (
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {teamHeadDriveFolders.map((folder) => {
+                  const isArchive = folder.scope === 'archive';
+                  const isExtra = folder.scope === 'extra';
+                  return (
+                    <a
+                      key={`${folder.scope}-${folder.folder_id}`}
+                      href={buildDriveFolderUrl(folder.folder_id)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`btn btn-sm ${isArchive ? 'drive-folder-pill archive' : isExtra ? 'drive-folder-pill extra' : 'drive-folder-pill active'}`}
+                      title={
+                        isArchive
+                          ? 'Older superseded submission files moved to archive/'
+                          : isExtra
+                            ? 'Active additional upload slot folder'
+                            : 'Current event round submission folder'
+                      }
+                    >
+                      {isArchive ? <Archive size={13} /> : <FolderOpen size={13} />}
+                      <span className={`drive-folder-tag ${isArchive ? 'archive' : isExtra ? 'extra' : 'active'}`}>
+                        {isArchive ? 'Archive' : isExtra ? 'Slot' : 'Active'}
+                      </span>
+                      <span>{folder.label}</span>
+                      <ExternalLink size={11} />
+                    </a>
+                  );
+                })}
+              </div>
+            ) : (
+              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                No files uploaded to Drive for this round yet — once submissions arrive (or Admin runs
+                Sync Folder Access under Storage Nodes), clickable event folder links appear here.
+              </span>
+            ))}
         </div>
       )}
 
@@ -440,8 +514,8 @@ export function ScreeningWorkspace() {
             >
               {judgeQueue.map((item, idx) => (
                 <option key={item.submission_id} value={item.submission_id}>
-                  #{idx + 1} · {item.blind_code} · {item.title.slice(0, 32)}
-                  {item.title.length > 32 ? '…' : ''} (
+                  #{idx + 1} · {item.blind_code}
+                  {showDepartment && item.department ? ` · ${item.department}` : ''} (
                   {item.my_evaluation_id
                     ? `✓ ${item.my_total_weighted_score}`
                     : 'Pending'}
@@ -529,9 +603,13 @@ export function ScreeningWorkspace() {
                   flexWrap: 'wrap',
                 }}
               >
-                <h2 style={{ fontSize: '18px', fontWeight: 700 }}>{currentItem.title}</h2>
+                <h2 style={{ fontSize: '18px', fontWeight: 700 }}>
+                  {viewMode === 'judge'
+                    ? `Submission ${currentItem.blind_code}`
+                    : currentItem.title}
+                </h2>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  {currentItem.department && (
+                  {showDepartment && currentItem.department && (
                     <span className="status-badge pending" title="Canonical Specialty Department">
                       Dept: {currentItem.department}
                     </span>
@@ -543,91 +621,122 @@ export function ScreeningWorkspace() {
               </div>
 
               {viewMode === 'team_head' && 'participant_name' in currentItem && (
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    gap: '14px',
-                    fontSize: '12px',
-                    color: 'var(--text-muted)',
-                    marginTop: '6px',
-                  }}
-                >
-                  <span>
-                    <strong style={{ color: 'var(--text)' }}>Delegate:</strong>{' '}
-                    {currentItem.participant_name}
-                  </span>
-                  <span>
-                    <strong style={{ color: 'var(--text)' }}>Email:</strong>{' '}
-                    {currentItem.participant_email}
-                  </span>
-                  {currentItem.college && (
-                    <span>
-                      <strong style={{ color: 'var(--text)' }}>College:</strong>{' '}
-                      {currentItem.college}
-                    </span>
-                  )}
-                  {currentItem.department && (
-                    <span>
-                      <strong style={{ color: 'var(--text)' }}>Dept:</strong>{' '}
-                      {currentItem.department}
-                    </span>
-                  )}
-                  {(currentItem.team_name ||
-                    (currentItem.team_members && currentItem.team_members.length > 0)) && (
-                    <span>
-                      <strong style={{ color: 'var(--text)' }}>Team:</strong>{' '}
-                      {currentItem.team_name || 'Assigned Team'}
-                      {currentItem.team_members && currentItem.team_members.length > 0
-                        ? ` (${currentItem.team_members.map((m) => m.full_name).filter(Boolean).join(', ')})`
-                        : ''}
-                    </span>
-                  )}
-                  {currentItem.drive_folder_id && (
-                    <a
-                      href={buildDriveFolderUrl(currentItem.drive_folder_id)}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                <div style={{ marginTop: '8px' }}>
+                  {isMobileCompact && (
+                    <button
+                      type="button"
                       className="btn btn-sm"
-                      style={{ padding: '4px 10px', fontSize: '12px' }}
+                      aria-expanded={mobileDetailsOpen}
+                      onClick={() => setMobileDetailsOpen((o) => !o)}
+                      style={{
+                        width: '100%',
+                        justifyContent: 'space-between',
+                        fontSize: '12px',
+                        padding: '6px 10px',
+                      }}
                     >
-                      <FolderOpen size={13} /> Open Event Folder <ExternalLink size={11} />
-                    </a>
-                  )}
-                  {(() => {
-                    const folderLinks: Array<{ id: string; heading: string }> = [];
-                    const seenFolders = new Set<string>(
-                      currentItem.drive_folder_id ? [currentItem.drive_folder_id] : [],
-                    );
-                    for (const ef of currentItem.extra_files ?? []) {
-                      if (ef.drive_folder_id && !seenFolders.has(ef.drive_folder_id)) {
-                        seenFolders.add(ef.drive_folder_id);
-                        folderLinks.push({ id: ef.drive_folder_id, heading: ef.heading });
-                      }
-                    }
-                    if (
-                      folderLinks.length === 0 &&
-                      currentItem.extra_drive_folder_id &&
-                      !seenFolders.has(currentItem.extra_drive_folder_id)
-                    ) {
-                      folderLinks.push({
-                        id: currentItem.extra_drive_folder_id,
-                        heading: currentItem.extra_file_heading || 'Additional',
-                      });
-                    }
-                    return folderLinks.map((fl) => (
-                      <a
-                        key={fl.id}
-                        href={buildDriveFolderUrl(fl.id)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="btn btn-sm"
-                        style={{ padding: '4px 10px', fontSize: '12px' }}
+                      <span
+                        style={{
+                          minWidth: 0,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
                       >
-                        <FolderOpen size={13} /> Open {fl.heading} Folder <ExternalLink size={11} />
-                      </a>
-                    ));
-                  })()}
+                        Participant Details • {currentItem.participant_name}
+                      </span>
+                      {mobileDetailsOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    </button>
+                  )}
+
+                  {(!isMobileCompact || mobileDetailsOpen) && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: '12px',
+                        fontSize: '12px',
+                        color: 'var(--text-muted)',
+                        marginTop: isMobileCompact ? '8px' : '6px',
+                      }}
+                    >
+                      <span>
+                        <strong style={{ color: 'var(--text)' }}>Delegate:</strong>{' '}
+                        {currentItem.participant_name}
+                      </span>
+                      <span>
+                        <strong style={{ color: 'var(--text)' }}>Email:</strong>{' '}
+                        {currentItem.participant_email}
+                      </span>
+                      {currentItem.college && (
+                        <span>
+                          <strong style={{ color: 'var(--text)' }}>College:</strong>{' '}
+                          {currentItem.college}
+                        </span>
+                      )}
+                      {showDepartment && currentItem.department && (
+                        <span>
+                          <strong style={{ color: 'var(--text)' }}>Dept:</strong>{' '}
+                          {currentItem.department}
+                        </span>
+                      )}
+                      {(currentItem.team_name ||
+                        (currentItem.team_members && currentItem.team_members.length > 0)) && (
+                        <span>
+                          <strong style={{ color: 'var(--text)' }}>Team:</strong>{' '}
+                          {currentItem.team_name || 'Assigned Team'}
+                          {currentItem.team_members && currentItem.team_members.length > 0
+                            ? ` (${currentItem.team_members.map((m) => m.full_name).filter(Boolean).join(', ')})`
+                            : ''}
+                        </span>
+                      )}
+                      {currentItem.drive_folder_id && (
+                        <a
+                          href={buildDriveFolderUrl(currentItem.drive_folder_id)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn btn-sm"
+                          style={{ padding: '4px 10px', fontSize: '12px' }}
+                        >
+                          <FolderOpen size={13} /> Open Event Folder <ExternalLink size={11} />
+                        </a>
+                      )}
+                      {(() => {
+                        const folderLinks: Array<{ id: string; heading: string }> = [];
+                        const seenFolders = new Set<string>(
+                          currentItem.drive_folder_id ? [currentItem.drive_folder_id] : [],
+                        );
+                        for (const ef of currentItem.extra_files ?? []) {
+                          if (ef.drive_folder_id && !seenFolders.has(ef.drive_folder_id)) {
+                            seenFolders.add(ef.drive_folder_id);
+                            folderLinks.push({ id: ef.drive_folder_id, heading: ef.heading });
+                          }
+                        }
+                        if (
+                          folderLinks.length === 0 &&
+                          currentItem.extra_drive_folder_id &&
+                          !seenFolders.has(currentItem.extra_drive_folder_id)
+                        ) {
+                          folderLinks.push({
+                            id: currentItem.extra_drive_folder_id,
+                            heading: currentItem.extra_file_heading || 'Additional',
+                          });
+                        }
+                        return folderLinks.map((fl) => (
+                          <a
+                            key={fl.id}
+                            href={buildDriveFolderUrl(fl.id)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-sm"
+                            style={{ padding: '4px 10px', fontSize: '12px' }}
+                          >
+                            <FolderOpen size={13} /> Open {fl.heading} Folder <ExternalLink size={11} />
+                          </a>
+                        ));
+                      })()}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -693,10 +802,19 @@ export function ScreeningWorkspace() {
                     <DriveEmbedViewer
                       previewUrl={activeExtra.drive_preview_url ?? null}
                       fileId={activeExtra.drive_file_id ?? null}
-                      title={`${currentItem.title} — ${activeExtra.heading}`}
+                      title={
+                        viewMode === 'judge'
+                          ? `Submission ${currentItem.blind_code} — ${activeExtra.heading}`
+                          : `${currentItem.title} — ${activeExtra.heading}`
+                      }
                       isVideo={/\.(mp4|mov|webm|mkv|avi|m4v)(\?|$)/i.test(
                         activeExtra.original_filename ?? '',
                       )}
+                      hideExternalLink={viewMode === 'judge'}
+                      screeningMediaContext={{
+                        submissionId: currentItem.submission_id,
+                        slotKey: activeExtra.slot_key,
+                      }}
                     />
                   ) : currentItem.preview_mode === 'structured_copy' &&
                     currentItem.submission_type === 'document' ? (
@@ -705,13 +823,23 @@ export function ScreeningWorkspace() {
                       status={currentItem.structured_status}
                       driveFileId={currentItem.drive_file_id}
                       previewUrl={currentItem.drive_preview_url}
+                      hideExternalLinks={viewMode === 'judge'}
                     />
                   ) : (
                     <DriveEmbedViewer
                       previewUrl={currentItem.drive_preview_url ?? currentItem.drive_url}
                       fileId={currentItem.drive_file_id}
-                      title={currentItem.title}
+                      title={
+                        viewMode === 'judge'
+                          ? `Submission ${currentItem.blind_code}`
+                          : currentItem.title
+                      }
                       isVideo={isVideoSubmissionType(currentItem.submission_type)}
+                      hideExternalLink={viewMode === 'judge'}
+                      screeningMediaContext={{
+                        submissionId: currentItem.submission_id,
+                        slotKey: 'primary',
+                      }}
                     />
                   )}
                 </>

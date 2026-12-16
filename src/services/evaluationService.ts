@@ -187,6 +187,28 @@ export async function fetchChroniclesAssetBlob(
   return new Blob([res.bytes.slice()], { type: res.contentType || 'image/png' });
 }
 
+export async function fetchScreeningFileMedia(
+  submissionId: string,
+  slotKey = 'primary',
+): Promise<{
+  bytes: Uint8Array;
+  contentType: string;
+  sandboxImages?: RenderedPosterImage[];
+}> {
+  if (isLocalSandboxActive()) {
+    return {
+      bytes: new Uint8Array(),
+      contentType: 'image/png',
+      sandboxImages: await localSandbox.renderScreeningFilePreview(submissionId, slotKey),
+    };
+  }
+  return await invokeEdgeFunctionBinary('extract-chronicles', {
+    action: 'fetch_screening_file',
+    submission_id: submissionId,
+    slot_key: slotKey,
+  });
+}
+
 export async function adminEditEvaluation(params: {
   evaluationId: string;
   drafts: Record<string, CriterionDraftValue>;

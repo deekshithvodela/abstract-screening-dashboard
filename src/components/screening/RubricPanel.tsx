@@ -304,7 +304,7 @@ export function RubricPanel({
             {submitting
               ? 'Saving...'
               : isReevalMode
-                ? 'Submit Updated Evaluation'
+                ? 'Save Updated Scores'
                 : 'Submit Scores'}
           </button>
 
@@ -335,15 +335,15 @@ export function RubricPanel({
       <ConfirmModal
         open={confirmReevalOpen}
         title="Confirm Re-evaluation"
-        description="Submitting a re-evaluation will supersede your previous active score while preserving the full historical evaluation audit trail. Do you want to unlock the scoring controls?"
-        confirmLabel="Unlock for Re-evaluation"
-        variant="warning"
+        description="Your updated scores will replace your current rating, while earlier entries remain saved in history. Do you want to edit your scores?"
+        confirmLabel="Re-evaluate"
+        variant="primary"
         onCancel={() => setConfirmReevalOpen(false)}
         onConfirm={() => {
           setConfirmReevalOpen(false);
           setIsReevalMode(true);
           setMessage({
-            text: 'Scoring unlocked. Update your scores and click Submit Updated Evaluation.',
+            text: 'You can now update your scores and click Save Updated Scores.',
             type: 'info',
           });
         }}

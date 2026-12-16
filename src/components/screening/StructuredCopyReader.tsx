@@ -16,7 +16,7 @@ import {
   copyPngBlobToClipboard,
   copyRichContent,
 } from '../../utils/clipboard';
-import { buildDriveOpenUrl, buildDrivePreviewUrl } from '../../utils/driveUrl';
+import { buildDrivePreviewUrl } from '../../utils/driveUrl';
 import { RenderedPosterImage } from '../../utils/pdfToImages';
 
 export interface StructuredSubmissionMeta {
@@ -38,6 +38,7 @@ interface StructuredCopyReaderProps {
   renderedImages?: RenderedPosterImage[];
   imageLoading?: boolean;
   imageError?: string | null;
+  hideExternalLinks?: boolean;
 }
 
 export function StructuredCopyReader({
@@ -51,19 +52,19 @@ export function StructuredCopyReader({
   renderedImages = [],
   imageLoading = false,
   imageError = null,
+  hideExternalLinks = false,
 }: StructuredCopyReaderProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
 
-  const originalPreviewHref =
-    previewUrl && previewUrl !== 'about:blank'
+  const originalPreviewHref = hideExternalLinks
+    ? null
+    : previewUrl && previewUrl !== 'about:blank'
       ? previewUrl
       : driveFileId
         ? buildDrivePreviewUrl(driveFileId)
-        : driveFileId
-          ? buildDriveOpenUrl(driveFileId)
-          : null;
+        : null;
 
   useEffect(() => {
     let active = true;

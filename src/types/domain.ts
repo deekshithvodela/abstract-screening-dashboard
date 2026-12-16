@@ -385,7 +385,7 @@ export interface RankingJudgeStat {
 export interface TeamHeadDriveFolder {
   folder_id: string;
   label: string;
-  scope: 'event_round';
+  scope: 'event_round' | 'extra' | 'archive' | string;
   node_name: string;
 }
 

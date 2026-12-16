@@ -300,6 +300,8 @@ export function RankingDashboard() {
     }
   };
 
+  const showDepartment = selectedEvent?.requires_department !== false;
+
   const handleExportCsv = () => {
     if (!selectedEvent) return;
     const headers = [
@@ -308,7 +310,7 @@ export function RankingDashboard() {
       'Blind Code',
       'Participant Name',
       'Email',
-      'Department',
+      ...(showDepartment ? ['Department'] : []),
       'College',
       'Abstract Title',
       'Evaluations Count',
@@ -324,7 +326,7 @@ export function RankingDashboard() {
       r.blind_code,
       r.participant_name,
       r.participant_email,
-      r.department ?? '',
+      ...(showDepartment ? [r.department ?? ''] : []),
       r.college ?? '',
       r.title,
       r.evaluations_count,
@@ -346,7 +348,7 @@ export function RankingDashboard() {
       'Blind Code',
       'Participant Name',
       'Email',
-      'Department',
+      ...(showDepartment ? ['Department'] : []),
       'College',
       'Team Name',
       'Team Members',
@@ -364,7 +366,7 @@ export function RankingDashboard() {
       r.blind_code,
       r.participant_name,
       r.participant_email,
-      r.department ?? '',
+      ...(showDepartment ? [r.department ?? ''] : []),
       r.college ?? '',
       r.team_name ?? '',
       (r.team_members ?? [])
@@ -864,7 +866,7 @@ export function RankingDashboard() {
                         <div style={{ fontWeight: 600 }}>{r.participant_name}</div>
                         <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
                           {r.participant_email}
-                          {r.department ? ` • ${r.department}` : ''}
+                          {showDepartment && r.department ? ` • ${r.department}` : ''}
                           {r.college ? ` • ${r.college}` : ''}
                         </div>
                         {r.team_name && (

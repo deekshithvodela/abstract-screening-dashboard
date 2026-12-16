@@ -231,9 +231,10 @@ describe('Iteration 5: Partial Judge Exclusion, Admin Judge Filter, Title Deep L
     );
 
     // In localSandbox, sub-k1 & sub-k3 are already scored by prof-judge; sub-k2 (M4X9B) is first pending!
+    expect(await screen.findByText('Submission M4X9B')).toBeInTheDocument();
     expect(
-      await screen.findByText('Community Screening Model for Early Hypertension Detection'),
-    ).toBeInTheDocument();
+      screen.queryByText('Community Screening Model for Early Hypertension Detection'),
+    ).not.toBeInTheDocument();
     expect(screen.getByText('Blind ID: M4X9B')).toBeInTheDocument();
     expect(screen.getByText(/Progress: 2 \/ 3 Scored • 1 Pending/i)).toBeInTheDocument();
     expect(screen.getByLabelText('Jump to Abstract')).toBeInTheDocument();
@@ -246,9 +247,10 @@ describe('Iteration 5: Partial Judge Exclusion, Admin Judge Filter, Title Deep L
       </MemoryRouter>,
     );
 
+    expect(await screen.findByText('Submission A7K2P')).toBeInTheDocument();
     expect(
-      await screen.findByText('Emotional Attachment and Body–Mind Responses in Undergraduate Students'),
-    ).toBeInTheDocument();
+      screen.queryByText('Emotional Attachment and Body–Mind Responses in Undergraduate Students'),
+    ).not.toBeInTheDocument();
     expect(screen.getByText('Blind ID: A7K2P')).toBeInTheDocument();
     expect(screen.queryByText('Confirm Re-evaluation')).not.toBeInTheDocument();
   });

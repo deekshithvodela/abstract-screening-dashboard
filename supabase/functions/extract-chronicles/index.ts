@@ -3,6 +3,7 @@ import { HttpError, requireAuthorisedProfile } from '../_shared/auth.ts';
 import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
 import { extractDocxStructuredContent } from '../_shared/docxExtractor.ts';
 import { GoogleDriveClient } from '../_shared/drive/GoogleDriveClient.ts';
+import { isSensitiveComplianceSlot, resolveServerExtraUploadSlots } from '../_shared/extraSlotConfig.ts';
 import { sanitizeStorageSegment } from '../_shared/filename.ts';
 import { createProviderForNode } from '../_shared/storage/StorageService.ts';
 import { StorageNodeRecord } from '../_shared/storage/StorageProvider.ts';
@@ -194,6 +195,86 @@ async function extractSingleFileRecord(
   return { structured_content: structuredContent };
 }
 
+async function streamSubmissionFileBinary(params: {
+  req: Request;
+  driveClient: GoogleDriveClient;
+  node: StorageNodeRecord;
+  driveFileId: string;
+  originalFilename: string;
+  tempBaseName: string;
+}): Promise<Response> {
+  const { req, driveClient, node, driveFileId, originalFilename, tempBaseName } = params;
+  const trimmedId = String(driveFileId ?? '').trim();
+  if (!DRIVE_OBJECT_ID_REGEX.test(trimmedId)) {
+    throw new HttpError('Invalid stored Drive file identifier', 400, 'INVALID_FILE_ID');
+  }
+
+  const rawBytes = await driveClient.downloadFileBytes(trimmedId);
+  const ext = getFileExtensionLower(originalFilename);
+  const baseHeaders = {
+    ...getCorsHeaders(req),
+    'Cache-Control': 'private, max-age=300',
+  };
+
+  if (ext === '.pdf') {
+    return new Response(new Uint8Array(rawBytes), {
+      status: 200,
+      headers: {
+        ...baseHeaders,
+        'Content-Type': 'application/pdf',
+      },
+    });
+  }
+
+  const imgMime = IMAGE_MIME_BY_EXT[ext];
+  if (imgMime) {
+    return new Response(new Uint8Array(rawBytes), {
+      status: 200,
+      headers: {
+        ...baseHeaders,
+        'Content-Type': imgMime,
+      },
+    });
+  }
+
+  if (ext === '.txt') {
+    return new Response(new Uint8Array(rawBytes), {
+      status: 200,
+      headers: {
+        ...baseHeaders,
+        'Content-Type': 'text/plain; charset=utf-8',
+      },
+    });
+  }
+
+  const officeMime = OFFICE_MIME_BY_EXT[ext];
+  if (officeMime) {
+    const keyUpper = node.node_key.toUpperCase();
+    const envFolderId = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_FOLDER_ID`);
+    const rootFolderId =
+      envFolderId && envFolderId.trim().length > 0 ? envFolderId.trim() : node.bucket_or_folder_id;
+    const pdfBytes = await driveClient.exportOfficeFileToPdfBytes(
+      rootFolderId,
+      tempBaseName,
+      officeMime,
+      rawBytes,
+    );
+    return new Response(new Uint8Array(pdfBytes), {
+      status: 200,
+      headers: {
+        ...baseHeaders,
+        'Content-Type': 'application/pdf',
+      },
+    });
+  }
+
+  throw new HttpError(
+    `Unsupported file format (${ext || 'unknown'}) for native rendering`,
+    400,
+    'UNSUPPORTED_FORMAT',
+  );
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: getCorsHeaders(req) });
@@ -201,7 +282,23 @@ Deno.serve(async (req) => {
 
   try {
     const { adminClient, profile } = await requireAuthorisedProfile(req);
-    if (!profile.is_platform_admin && !profile.is_chronicles_team) {
+
+    const body = (await req.json()) as {
+      action?: 'extract' | 'fetch_chronicles_media' | 'fetch_screening_file';
+      submission_id?: string;
+      event_id?: string;
+      asset_file_id?: string;
+      slot_key?: string;
+      force?: boolean;
+    };
+    const action = body.action ?? 'extract';
+    const submissionId = (body.submission_id ?? '').trim();
+    const eventId = (body.event_id ?? '').trim();
+    const assetFileId = (body.asset_file_id ?? '').trim();
+    const slotKey = (body.slot_key ?? 'primary').trim() || 'primary';
+    const force = Boolean(body.force);
+
+    if (action !== 'fetch_screening_file' && !profile.is_platform_admin && !profile.is_chronicles_team) {
       throw new HttpError(
         'Forbidden: Administrator or Kakatiya Chronicles Team access required',
         403,
@@ -209,18 +306,129 @@ Deno.serve(async (req) => {
       );
     }
 
-    const body = (await req.json()) as {
-      action?: 'extract' | 'fetch_chronicles_media';
-      submission_id?: string;
-      event_id?: string;
-      asset_file_id?: string;
-      force?: boolean;
-    };
-    const action = body.action ?? 'extract';
-    const submissionId = (body.submission_id ?? '').trim();
-    const eventId = (body.event_id ?? '').trim();
-    const assetFileId = (body.asset_file_id ?? '').trim();
-    const force = Boolean(body.force);
+    if (action === 'fetch_screening_file') {
+      if (!submissionId) {
+        throw new HttpError('submission_id is required', 400, 'INVALID_INPUT');
+      }
+
+      const fileQuery = adminClient
+        .from('submission_files')
+        .select('*, submissions!inner(*, events!inner(*)), storage_nodes!inner(*)')
+        .eq('submission_id', submissionId)
+        .eq('is_current', true);
+
+      const { data: matchedRows, error: fileErr } =
+        slotKey === 'primary'
+          ? await fileQuery.eq('file_slot', 'primary').limit(1)
+          : await fileQuery.eq('file_slot', 'extra').eq('file_slot_key', slotKey).limit(1);
+
+      const fileRow = Array.isArray(matchedRows) ? matchedRows[0] : null;
+      if (fileErr || !fileRow) {
+        throw new HttpError('Submission file not found', 404, 'NOT_FOUND');
+      }
+
+      const rec = fileRow as unknown as SubmissionFileWithContext & {
+        file_slot: 'primary' | 'extra';
+        file_slot_key?: string | null;
+        slot_heading?: string | null;
+        submissions: SubmissionFileWithContext['submissions'] & {
+          external_source?: string | null;
+          events: Record<string, unknown> & SubmissionFileWithContext['submissions']['events'];
+        };
+      };
+
+      let hasTeamHead = Boolean(profile.is_platform_admin);
+      let hasJudge = false;
+
+      if (!profile.is_platform_admin) {
+        const { data: rolesData, error: rolesErr } = await adminClient
+          .from('event_roles')
+          .select('role')
+          .eq('event_id', rec.submissions.event_id)
+          .eq('profile_id', profile.id)
+          .eq('is_active', true);
+
+        if (rolesErr) {
+          throw new HttpError('Unable to verify event role access', 500, 'DB_ERROR');
+        }
+
+        const roles = new Set((rolesData ?? []).map((r: { role: string }) => r.role));
+        hasTeamHead = roles.has('team_head');
+        hasJudge = roles.has('judge');
+        if (!hasTeamHead && !hasJudge) {
+          throw new HttpError('Forbidden: Judge or Team Head access required', 403, 'FORBIDDEN');
+        }
+      }
+
+      if (!hasTeamHead && hasJudge) {
+        if (!['final', 'under_evaluation', 'evaluation_completed'].includes(rec.submissions.status)) {
+          throw new HttpError('Submission is not open for judging', 403, 'FORBIDDEN');
+        }
+
+        const { data: anyAssignments } = await adminClient
+          .from('judge_assignments')
+          .select('id, judge_profile_id, submission_id')
+          .eq('event_id', rec.submissions.event_id);
+
+        if (anyAssignments && anyAssignments.length > 0) {
+          const assigned = anyAssignments.some(
+            (ja: { judge_profile_id: string; submission_id: string | null }) =>
+              ja.judge_profile_id === profile.id &&
+              (ja.submission_id === null || ja.submission_id === rec.submission_id),
+          );
+          if (!assigned) {
+            throw new HttpError('Submission is not assigned to this judge', 403, 'FORBIDDEN');
+          }
+        }
+
+        if (rec.file_slot === 'extra') {
+          const evObj = rec.submissions.events;
+          const configuredSlots = resolveServerExtraUploadSlots({
+            ...evObj,
+            extra_upload_enabled: false,
+          });
+          let allowedExtra = false;
+          if (configuredSlots.length > 0) {
+            const matchedCfg =
+              configuredSlots.find((s) => s.id === rec.file_slot_key) ??
+              (rec.slot_heading
+                ? configuredSlots.find(
+                    (s) => s.heading.trim().toLowerCase() === rec.slot_heading!.trim().toLowerCase(),
+                  )
+                : undefined);
+            allowedExtra = matchedCfg
+              ? matchedCfg.judges_can_view
+              : Boolean(rec.submissions.external_source) &&
+                !isSensitiveComplianceSlot(`${rec.file_slot_key ?? ''} ${rec.slot_heading ?? ''}`);
+          } else {
+            allowedExtra =
+              Boolean(evObj.extra_upload_enabled) ||
+              (Boolean(rec.submissions.external_source) &&
+                !isSensitiveComplianceSlot(`${rec.file_slot_key ?? ''} ${rec.slot_heading ?? ''}`));
+          }
+          if (!allowedExtra) {
+            throw new HttpError('Additional file is restricted from Judge view', 403, 'FORBIDDEN');
+          }
+        }
+      }
+
+      const node = rec.storage_nodes;
+      const keyUpper = node.node_key.toUpperCase();
+      const refreshToken = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_REFRESH_TOKEN`);
+      if (!refreshToken) {
+        throw new Error(`Missing Drive refresh token for ${node.node_key}`);
+      }
+      const driveClient = new GoogleDriveClient(refreshToken);
+
+      return await streamSubmissionFileBinary({
+        req,
+        driveClient,
+        node,
+        driveFileId: rec.object_path_or_file_id,
+        originalFilename: rec.original_filename,
+        tempBaseName: `Submission_${rec.submissions.blind_code}_${rec.submission_id.slice(0, 8)}`,
+      });
+    }
 
     if (action === 'fetch_chronicles_media') {
       if (!submissionId) {
@@ -300,65 +508,14 @@ Deno.serve(async (req) => {
         });
       }
 
-      const primaryId = String(rec.object_path_or_file_id ?? '').trim();
-      if (!DRIVE_OBJECT_ID_REGEX.test(primaryId)) {
-        throw new HttpError('Invalid stored Drive file identifier', 400, 'INVALID_FILE_ID');
-      }
-
-      const rawBytes = await driveClient.downloadFileBytes(primaryId);
-      const ext = getFileExtensionLower(rec.original_filename);
-
-      if (ext === '.pdf') {
-        return new Response(new Uint8Array(rawBytes), {
-          status: 200,
-          headers: {
-            ...getCorsHeaders(req),
-            'Content-Type': 'application/pdf',
-            'Cache-Control': 'private, max-age=300',
-          },
-        });
-      }
-
-      const imgMime = IMAGE_MIME_BY_EXT[ext];
-      if (imgMime) {
-        return new Response(new Uint8Array(rawBytes), {
-          status: 200,
-          headers: {
-            ...getCorsHeaders(req),
-            'Content-Type': imgMime,
-            'Cache-Control': 'private, max-age=300',
-          },
-        });
-      }
-
-      const officeMime = OFFICE_MIME_BY_EXT[ext];
-      if (officeMime) {
-        const envFolderId = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_FOLDER_ID`);
-        const rootFolderId =
-          envFolderId && envFolderId.trim().length > 0
-            ? envFolderId.trim()
-            : node.bucket_or_folder_id;
-        const pdfBytes = await driveClient.exportOfficeFileToPdfBytes(
-          rootFolderId,
-          `${rec.submissions.blind_code}_${rec.submission_id}`,
-          officeMime,
-          rawBytes,
-        );
-        return new Response(new Uint8Array(pdfBytes), {
-          status: 200,
-          headers: {
-            ...getCorsHeaders(req),
-            'Content-Type': 'application/pdf',
-            'Cache-Control': 'private, max-age=300',
-          },
-        });
-      }
-
-      throw new HttpError(
-        `Unsupported file format (${ext || 'unknown'}) for image rendering`,
-        400,
-        'UNSUPPORTED_FORMAT',
-      );
+      return await streamSubmissionFileBinary({
+        req,
+        driveClient,
+        node,
+        driveFileId: rec.object_path_or_file_id,
+        originalFilename: rec.original_filename,
+        tempBaseName: `${rec.submissions.blind_code}_${rec.submission_id}`,
+      });
     }
 
     if (!submissionId && !eventId) {

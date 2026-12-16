@@ -165,13 +165,15 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
     }
   };
 
+  const showDepartment = selectedEvent?.requires_department !== false;
+
   const handleExportCsv = () => {
     if (!selectedEvent) return;
     const headers = [
       'Blind Code',
       'Delegate Name',
       'Delegate Email',
-      'Department',
+      ...(showDepartment ? ['Department'] : []),
       'Team',
       'Title',
       'Version',
@@ -184,7 +186,7 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
       s.blind_code ?? '',
       s.participant_name,
       s.participant_email,
-      s.department ?? '',
+      ...(showDepartment ? [s.department ?? ''] : []),
       s.team_name ?? '',
       s.title,
       `v${s.submission_version}`,
@@ -457,7 +459,7 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
                 <tr>
                   <th>Blind Code</th>
                   <th>Delegate</th>
-                  <th>Title &amp; Department</th>
+                  <th>{showDepartment ? 'Title & Department' : 'Title'}</th>
                   <th>Attachments</th>
                   <th>Version</th>
                   <th>Evaluations</th>
@@ -487,9 +489,11 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
                     </td>
                     <td>
                       <div style={{ fontWeight: 500 }}>{s.title}</div>
-                      <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                        {s.department ?? 'No department'}
-                      </div>
+                      {showDepartment && (
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                          {s.department ?? 'No department'}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center' }}>

@@ -132,17 +132,33 @@ export function TeamHeadSidebar({
       </select>
 
       <div
+        className="team-head-participant-list"
         style={{
           flex: 1,
+          minHeight: 0,
           overflowY: 'auto',
+          WebkitOverflowScrolling: 'touch',
           display: 'flex',
           flexDirection: 'column',
-          gap: '8px',
+          gap: '6px',
+          paddingRight: '2px',
         }}
       >
         {filtered.map((sub) => {
           const active = sub.submission_id === selectedSubmissionId;
           const evalCount = sub.evaluations.length;
+          const rawTitle = (sub.title ?? '').trim();
+          const lowerTitle = rawTitle.toLowerCase();
+          const isPlaceholderTitle =
+            !rawTitle ||
+            lowerTitle.startsWith('sub-') ||
+            lowerTitle === `submission ${sub.blind_code.toLowerCase()}` ||
+            lowerTitle === sub.participant_name.trim().toLowerCase();
+          const secondaryParts: string[] = [];
+          if (sub.team_name) secondaryParts.push(`Team ${sub.team_name}`);
+          if (sub.college) secondaryParts.push(sub.college);
+          else if (!isPlaceholderTitle) secondaryParts.push(rawTitle);
+
           return (
             <button
               key={sub.submission_id}
@@ -153,11 +169,14 @@ export function TeamHeadSidebar({
                 if (floating) setCollapsed(true);
               }}
               style={{
+                flexShrink: 0,
                 width: '100%',
                 minWidth: 0,
-                overflow: 'hidden',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
                 textAlign: 'left',
-                padding: '10px',
+                padding: '8px 10px',
                 borderRadius: '6px',
                 border: active ? '2px solid var(--primary)' : '1px solid var(--border)',
                 background: active ? 'var(--primary-soft)' : 'var(--surface)',
@@ -169,39 +188,59 @@ export function TeamHeadSidebar({
                 style={{
                   display: 'flex',
                   justifyContent: 'space-between',
-                  alignItems: 'center',
+                  alignItems: 'flex-start',
                   gap: '6px',
-                  marginBottom: '4px',
+                  width: '100%',
                 }}
               >
-                <strong style={{ fontSize: '13px' }}>{sub.participant_name}</strong>
+                <strong
+                  style={{
+                    fontSize: '12.5px',
+                    lineHeight: 1.25,
+                    minWidth: 0,
+                    overflowWrap: 'anywhere',
+                  }}
+                >
+                  {sub.participant_name}
+                </strong>
                 <code
                   style={{
-                    fontSize: '11px',
+                    flexShrink: 0,
+                    fontSize: '10.5px',
                     fontWeight: 700,
                     background: 'var(--surface-subtle)',
                     color: 'var(--primary-ink)',
-                    padding: '2px 6px',
+                    padding: '1px 5px',
                     borderRadius: '4px',
                   }}
                 >
                   {sub.blind_code}
                 </code>
               </div>
+              {secondaryParts.length > 0 && (
+                <div
+                  style={{
+                    fontSize: '11px',
+                    lineHeight: 1.25,
+                    color: 'var(--text-muted)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    width: '100%',
+                  }}
+                >
+                  {secondaryParts.join(' • ')}
+                </div>
+              )}
               <div
                 style={{
-                  fontSize: '12px',
-                  color: 'var(--text-muted)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                  marginBottom: '6px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  width: '100%',
+                  marginTop: '1px',
                 }}
               >
-                {sub.team_name ? `Team ${sub.team_name} • ` : ''}
-                {sub.title}
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <StatusBadge status={evalCount > 0 ? 'completed' : 'pending'} />
                 <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
                   {evalCount} eval{evalCount === 1 ? '' : 's'}

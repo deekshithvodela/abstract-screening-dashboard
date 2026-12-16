@@ -141,7 +141,7 @@ describe('Canonical medical department normalization', () => {
     expect(screen.queryByRole('columnheader', { name: 'Participant' })).not.toBeInTheDocument();
     expect(screen.queryByRole('columnheader', { name: 'Email' })).not.toBeInTheDocument();
 
-    const searchInput = screen.getByPlaceholderText(/Filter by blind code or title/i);
+    const searchInput = screen.getByPlaceholderText(/Filter by blind code or department/i);
     fireEvent.change(searchInput, { target: { value: 'Psychiatry' } });
     expect(screen.getByText('Psychiatry')).toBeInTheDocument();
   });

@@ -167,7 +167,7 @@ describe('Drive Naming Helpers, Blinded No-PII Declaration, Drive Folder Links &
       </MemoryRouter>,
     );
 
-    const folderLink = await screen.findByRole('link', { name: /Prelims \/ KRITI 2027 Folder/i });
+    const folderLink = await screen.findByRole('link', { name: /Active Submissions/i });
     expect(folderLink.getAttribute('href')).toBe(
       'https://drive.google.com/drive/folders/1DemoKritiPrelimsFolder',
     );

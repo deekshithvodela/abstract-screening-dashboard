@@ -330,7 +330,7 @@ export function ParticipantImport({ onNavigateTab }: ParticipantImportProps) {
         round_mode: 'single_round',
         preview_mode: 'drive_preview',
         requires_abstract_title: true,
-        requires_department: true,
+        requires_department: false,
         allow_reevaluation: true,
         allow_cross_judge_scores: false,
       });
