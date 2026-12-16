@@ -857,7 +857,9 @@ input[type='file']::file-selector-button:hover:not(:disabled) {
 
 .preview-native-sheet {
   width: 100%;
-  background: #ffffff;
+  background-color: #ffffff;
+  color: #1c2e38;
+  color-scheme: light only;
   border-radius: 4px;
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.14);
   overflow: hidden;
@@ -866,8 +868,9 @@ input[type='file']::file-selector-button:hover:not(:disabled) {
 .preview-native-text {
   margin: 0;
   padding: 16px;
-  background: #ffffff;
+  background-color: #ffffff;
   color: #1c2e38;
+  color-scheme: light only;
   border-radius: 4px;
   font-family: inherit;
   font-size: 13px;

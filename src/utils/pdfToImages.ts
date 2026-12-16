@@ -10,10 +10,11 @@ export interface RenderedPosterImage {
   objectUrl: string;
 }
 
-const TARGET_LONG_EDGE_PX = 2800;
-const MIN_PDF_RENDER_SCALE = 2.25;
-const MAX_PDF_RENDER_SCALE = 4.0;
-const MAX_CANVAS_EDGE_PX = 3600;
+const TARGET_LONG_EDGE_PX = 2200;
+const MIN_PDF_RENDER_SCALE = 2.0;
+const MAX_PDF_RENDER_SCALE = 3.5;
+const MAX_CANVAS_EDGE_PX = 2600;
+const MAX_CANVAS_AREA_PX = 4_200_000;
 
 function sanitizeBaseFilename(name: string): string {
   const stripped = name.replace(/\.[a-z0-9]{1,8}$/i, '').trim();
@@ -31,8 +32,106 @@ function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
 }
 
 /**
+ * Detects sparse light/white ink rendered over a transparent PDF backdrop (common when authors
+ * write or paste in Dark Mode) and remaps those pixels into high-contrast dark slate ink before
+ * compositing onto white paper. Leaves normal documents and full-bleed dark posters untouched.
+ */
+export function remapInvisibleLightInk(data: Uint8ClampedArray): {
+  remapped: boolean;
+  nonTransparentCount: number;
+} {
+  const totalPixels = Math.floor(data.length / 4);
+  if (totalPixels === 0) return { remapped: false, nonTransparentCount: 0 };
+
+  let nonTransparentCount = 0;
+  let brightInkCount = 0;
+  let darkInkCount = 0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3];
+    if (a <= 20) continue;
+    nonTransparentCount++;
+    const lum = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+    if (lum > 185) {
+      brightInkCount++;
+    } else {
+      darkInkCount++;
+    }
+  }
+
+  const coverage = nonTransparentCount / totalPixels;
+  const isSparseLightInk =
+    nonTransparentCount > 0 &&
+    coverage < 0.35 &&
+    brightInkCount >= 20 &&
+    darkInkCount < nonTransparentCount * 0.12;
+
+  if (!isSparseLightInk) {
+    return { remapped: false, nonTransparentCount };
+  }
+
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] <= 20) continue;
+    const lum = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+    if (lum > 185) {
+      data[i] = 28;
+      data[i + 1] = 46;
+      data[i + 2] = 56;
+    }
+  }
+
+  return { remapped: true, nonTransparentCount };
+}
+
+function computeSafePdfScale(baseWidth: number, baseHeight: number): number {
+  const maxBaseEdge = Math.max(baseWidth, baseHeight, 1);
+  const desiredScale = Math.max(
+    MIN_PDF_RENDER_SCALE,
+    Math.min(MAX_PDF_RENDER_SCALE, TARGET_LONG_EDGE_PX / maxBaseEdge),
+  );
+  const edgeCapScale = MAX_CANVAS_EDGE_PX / maxBaseEdge;
+  const areaCapScale = Math.sqrt(MAX_CANVAS_AREA_PX / Math.max(1, baseWidth * baseHeight));
+  return Math.max(1, Math.min(desiredScale, edgeCapScale, areaCapScale));
+}
+
+function drawWrappedTextFallback(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  lines: string[],
+): void {
+  const padX = Math.round(width * 0.07);
+  const maxWidth = width - padX * 2;
+  const fontSize = Math.max(16, Math.round(width / 54));
+  const lineHeight = Math.round(fontSize * 1.45);
+  ctx.fillStyle = '#1c2e38';
+  ctx.font = `${fontSize}px sans-serif`;
+
+  let y = Math.round(height * 0.08);
+  for (const para of lines) {
+    const words = para.split(/\s+/);
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (ctx.measureText(candidate).width > maxWidth && current) {
+        ctx.fillText(current, padX, y);
+        y += lineHeight;
+        current = word;
+        if (y > height - padX) return;
+      } else {
+        current = candidate;
+      }
+    }
+    if (current && y <= height - padX) {
+      ctx.fillText(current, padX, y);
+      y += Math.round(lineHeight * 1.3);
+    }
+  }
+}
+
+/**
  * Renders every page of a PDF buffer into crisp high-resolution PNG Blobs using PDF.js.
- * Lazy-loads pdfjs-dist so standard routes pay zero bundle overhead.
+ * Automatically fixes white-on-transparent Dark-Mode text and mobile canvas area limits.
  */
 export async function renderPdfBytesToHighResImages(
   pdfBytes: Uint8Array,
@@ -44,8 +143,13 @@ export async function renderPdfBytesToHighResImages(
   }
 
   const baseName = sanitizeBaseFilename(originalFilename);
-  const loadingTask = pdfjs.getDocument({ data: pdfBytes.slice() });
+  const loadingTask = pdfjs.getDocument({
+    data: pdfBytes.slice(),
+    useSystemFonts: true,
+  });
   const pdfDoc = await loadingTask.promise;
+  let pathFallbackDoc: Awaited<typeof loadingTask.promise> | null = null;
+  let pathFallbackTask: ReturnType<typeof pdfjs.getDocument> | null = null;
 
   try {
     const totalPages = pdfDoc.numPages;
@@ -55,39 +159,100 @@ export async function renderPdfBytesToHighResImages(
       const page = await pdfDoc.getPage(pageNum);
       try {
         const baseViewport = page.getViewport({ scale: 1 });
-        const maxBaseEdge = Math.max(baseViewport.width, baseViewport.height, 1);
-        const desiredScale = Math.max(
-          MIN_PDF_RENDER_SCALE,
-          Math.min(MAX_PDF_RENDER_SCALE, TARGET_LONG_EDGE_PX / maxBaseEdge),
-        );
-        const cappedScale = Math.min(desiredScale, MAX_CANVAS_EDGE_PX / maxBaseEdge);
-        const viewport = page.getViewport({ scale: cappedScale });
+        const safeScale = computeSafePdfScale(baseViewport.width, baseViewport.height);
+        const viewport = page.getViewport({ scale: safeScale });
 
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(viewport.width));
-        canvas.height = Math.max(1, Math.round(viewport.height));
+        const canvasWidth = Math.max(1, Math.round(viewport.width));
+        const canvasHeight = Math.max(1, Math.round(viewport.height));
 
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
+        // 1. Render first onto unfilled transparent canvas to detect invisible white-ink pages
+        const renderCanvas = document.createElement('canvas');
+        renderCanvas.width = canvasWidth;
+        renderCanvas.height = canvasHeight;
+        const renderCtx = renderCanvas.getContext('2d', { willReadFrequently: true });
+        if (!renderCtx) {
           throw new Error('Canvas 2D context is unavailable in this browser');
         }
-        // Paint crisp white poster paper backing before rendering transparent PDF objects
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
 
         await page.render({
-          canvas,
-          canvasContext: ctx,
+          canvas: renderCanvas,
+          canvasContext: renderCtx,
           viewport,
         }).promise;
 
-        const pngBlob = await canvasToPngBlob(canvas);
+        let imgData = renderCtx.getImageData(0, 0, canvasWidth, canvasHeight);
+        let audit = remapInvisibleLightInk(imgData.data);
+        if (audit.remapped) {
+          renderCtx.putImageData(imgData, 0, 0);
+        }
+
+        // 2. If page rendered visually empty, retry with built-in glyph path renderer / text fallback
+        let fallbackTextLines: string[] | null = null;
+        if (audit.nonTransparentCount < 10) {
+          const textContent = await page.getTextContent().catch(() => null);
+          const rawStrs = (textContent?.items ?? [])
+            .map((it) => ('str' in it ? String(it.str ?? '') : ''))
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+          if (rawStrs.length > 0) {
+            if (!pathFallbackTask) {
+              pathFallbackTask = pdfjs.getDocument({
+                data: pdfBytes.slice(),
+                disableFontFace: true,
+                useSystemFonts: false,
+              });
+              pathFallbackDoc = await pathFallbackTask.promise.catch(() => null);
+            }
+            if (pathFallbackDoc) {
+              const fbPage = await pathFallbackDoc.getPage(pageNum).catch(() => null);
+              if (fbPage) {
+                try {
+                  renderCtx.clearRect(0, 0, canvasWidth, canvasHeight);
+                  await fbPage.render({
+                    canvas: renderCanvas,
+                    canvasContext: renderCtx,
+                    viewport,
+                  }).promise;
+                  imgData = renderCtx.getImageData(0, 0, canvasWidth, canvasHeight);
+                  audit = remapInvisibleLightInk(imgData.data);
+                  if (audit.remapped) {
+                    renderCtx.putImageData(imgData, 0, 0);
+                  }
+                } finally {
+                  fbPage.cleanup();
+                }
+              }
+            }
+            if (audit.nonTransparentCount < 10) {
+              fallbackTextLines = [rawStrs.join(' ')];
+            }
+          }
+        }
+
+        // 3. Composite onto solid white paper so PNG always matches crisp paper contrast
+        const paperCanvas = document.createElement('canvas');
+        paperCanvas.width = canvasWidth;
+        paperCanvas.height = canvasHeight;
+        const paperCtx = paperCanvas.getContext('2d');
+        if (!paperCtx) {
+          throw new Error('Canvas 2D context is unavailable in this browser');
+        }
+        paperCtx.fillStyle = '#ffffff';
+        paperCtx.fillRect(0, 0, canvasWidth, canvasHeight);
+        if (fallbackTextLines) {
+          drawWrappedTextFallback(paperCtx, canvasWidth, canvasHeight, fallbackTextLines);
+        } else {
+          paperCtx.drawImage(renderCanvas, 0, 0);
+        }
+
+        const pngBlob = await canvasToPngBlob(paperCanvas);
         const objectUrl = URL.createObjectURL(pngBlob);
         pages.push({
           pageNumber: pageNum,
           totalPages,
-          width: canvas.width,
-          height: canvas.height,
+          width: canvasWidth,
+          height: canvasHeight,
           filename: totalPages > 1 ? `${baseName}_page_${pageNum}.png` : `${baseName}.png`,
           pngBlob,
           objectUrl,
@@ -100,6 +265,9 @@ export async function renderPdfBytesToHighResImages(
     return pages;
   } finally {
     await loadingTask.destroy().catch(() => undefined);
+    if (pathFallbackTask) {
+      await pathFallbackTask.destroy().catch(() => undefined);
+    }
   }
 }
 
@@ -128,14 +296,17 @@ export async function imageBytesToHighResPng(
     const height = Math.max(1, img.naturalHeight);
     let pngBlob: Blob = rawBlob;
 
-    if (rawBlob.type !== 'image/png') {
+    if (contentType !== 'image/png' && typeof document !== 'undefined') {
       const canvas = document.createElement('canvas');
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('Canvas 2D context unavailable');
-      ctx.drawImage(img, 0, 0);
-      pngBlob = await canvasToPngBlob(canvas);
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0);
+        pngBlob = await canvasToPngBlob(canvas);
+      }
     }
 
     return {

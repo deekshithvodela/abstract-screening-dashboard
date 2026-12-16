@@ -367,14 +367,16 @@ describe('ScreeningWorkspace & Sandbox Judge Visibility Isolation', () => {
     expect(primaryTab).toHaveAttribute('aria-selected', 'true');
 
     fireEvent.click(slidesTab);
-    expect((document.querySelector('.preview-frame-stage iframe') as HTMLIFrameElement).src).toContain(
-      'EXTRA_SLIDES_ID',
-    );
+    await waitFor(() => {
+      const iframe = document.querySelector('.preview-frame-stage iframe') as HTMLIFrameElement | null;
+      expect(iframe?.src).toContain('EXTRA_SLIDES_ID');
+    });
 
     fireEvent.click(posterTab);
-    expect((document.querySelector('.preview-frame-stage iframe') as HTMLIFrameElement).src).toContain(
-      'EXTRA_POSTER_ID',
-    );
+    await waitFor(() => {
+      const iframe = document.querySelector('.preview-frame-stage iframe') as HTMLIFrameElement | null;
+      expect(iframe?.src).toContain('EXTRA_POSTER_ID');
+    });
   });
 
   it('hides extra files with judges_can_view=false from localSandbox.fetchJudgeQueue while preserving them in fetchTeamHeadQueue', () => {

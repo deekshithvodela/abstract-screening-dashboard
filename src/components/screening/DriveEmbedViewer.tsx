@@ -2,9 +2,13 @@ import { PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useS
 import { createPortal } from 'react-dom';
 import { ExternalLink, Maximize2, Minimize2 } from 'lucide-react';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
-import { fetchScreeningFileMedia } from '../../services/evaluationService';
 import { buildDriveOpenUrl, buildDrivePreviewUrl } from '../../utils/driveUrl';
-import type { RenderedPosterImage } from '../../utils/pdfToImages';
+import {
+  type CachedNativeMedia,
+  getCachedScreeningMedia,
+  loadScreeningMedia,
+  pinScreeningMediaKey,
+} from '../../utils/screeningMediaCache';
 
 interface DriveEmbedViewerProps {
   previewUrl: string | null;
@@ -18,10 +22,7 @@ interface DriveEmbedViewerProps {
   } | null;
 }
 
-type NativeMediaPayload =
-  | { kind: 'pages'; pages: RenderedPosterImage[] }
-  | { kind: 'image'; objectUrl: string }
-  | { kind: 'text'; text: string };
+type NativeMediaPayload = CachedNativeMedia;
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 4;
@@ -39,12 +40,26 @@ export function DriveEmbedViewer({
   hideExternalLink = false,
   screeningMediaContext = null,
 }: DriveEmbedViewerProps) {
+  const mediaSubmissionId = screeningMediaContext?.submissionId ?? null;
+  const mediaSlotKey = screeningMediaContext?.slotKey ?? 'primary';
+
+  const initialCachedMedia =
+    mediaSubmissionId && !isVideo && fileId
+      ? getCachedScreeningMedia(mediaSubmissionId, mediaSlotKey)
+      : null;
+
   const [fullscreen, setFullscreen] = useState(false);
   const [iframeLoaded, setIframeLoaded] = useState(false);
-  const [nativeStatus, setNativeStatus] = useState<'idle' | 'loading' | 'ready' | 'fallback'>(
-    () => (screeningMediaContext?.submissionId && !isVideo ? 'loading' : 'fallback'),
+  const [nativeStatus, setNativeStatus] = useState<'idle' | 'loading' | 'ready' | 'fallback'>(() =>
+    mediaSubmissionId && !isVideo && fileId
+      ? initialCachedMedia
+        ? 'ready'
+        : 'loading'
+      : 'fallback',
   );
-  const [nativePayload, setNativePayload] = useState<NativeMediaPayload | null>(null);
+  const [nativePayload, setNativePayload] = useState<NativeMediaPayload | null>(
+    () => initialCachedMedia,
+  );
   const [zoom, setZoom] = useState(1);
   const [dragging, setDragging] = useState(false);
 
@@ -74,9 +89,6 @@ export function DriveEmbedViewer({
 
   useBodyScrollLock(fullscreen);
 
-  const mediaSubmissionId = screeningMediaContext?.submissionId ?? null;
-  const mediaSlotKey = screeningMediaContext?.slotKey ?? 'primary';
-
   const resolvedPreview =
     previewUrl ?? (fileId ? buildDrivePreviewUrl(fileId) : null);
   const resolvedOpen =
@@ -102,83 +114,34 @@ export function DriveEmbedViewer({
       return;
     }
 
-    let cancelled = false;
-    const revokeQueue: string[] = [];
+    const unpin = pinScreeningMediaKey(mediaSubmissionId, mediaSlotKey);
+    const cached = getCachedScreeningMedia(mediaSubmissionId, mediaSlotKey);
+    if (cached) {
+      setNativePayload(cached);
+      setNativeStatus('ready');
+      return () => {
+        unpin();
+      };
+    }
 
+    let cancelled = false;
     setNativeStatus('loading');
     setNativePayload(null);
 
-    (async () => {
-      try {
-        const res = await fetchScreeningFileMedia(mediaSubmissionId, mediaSlotKey);
-        if (cancelled) {
-          for (const page of res.sandboxImages ?? []) {
-            if (page.objectUrl.startsWith('blob:')) URL.revokeObjectURL(page.objectUrl);
-          }
-          return;
-        }
-
-        if (res.sandboxImages && res.sandboxImages.length > 0) {
-          for (const page of res.sandboxImages) {
-            if (page.objectUrl.startsWith('blob:')) revokeQueue.push(page.objectUrl);
-          }
-          setNativePayload({ kind: 'pages', pages: res.sandboxImages });
-          setNativeStatus('ready');
-          return;
-        }
-
-        const ctype = (res.contentType || '').toLowerCase();
-        if (ctype.includes('pdf')) {
-          const { renderPdfBytesToHighResImages } = await import('../../utils/pdfToImages');
-          const pages = await renderPdfBytesToHighResImages(res.bytes, title);
-          if (cancelled) {
-            for (const page of pages) {
-              if (page.objectUrl.startsWith('blob:')) URL.revokeObjectURL(page.objectUrl);
-            }
-            return;
-          }
-          for (const page of pages) {
-            if (page.objectUrl.startsWith('blob:')) revokeQueue.push(page.objectUrl);
-          }
-          setNativePayload({ kind: 'pages', pages });
-          setNativeStatus('ready');
-          return;
-        }
-
-        if (ctype.startsWith('image/')) {
-          const blob = new Blob([res.bytes.slice()], { type: ctype });
-          const objectUrl = URL.createObjectURL(blob);
-          revokeQueue.push(objectUrl);
-          setNativePayload({ kind: 'image', objectUrl });
-          setNativeStatus('ready');
-          return;
-        }
-
-        if (ctype.startsWith('text/')) {
-          const text = new TextDecoder('utf-8').decode(res.bytes);
-          setNativePayload({ kind: 'text', text });
-          setNativeStatus('ready');
-          return;
-        }
-
+    loadScreeningMedia(mediaSubmissionId, mediaSlotKey, title).then((loaded) => {
+      if (cancelled) return;
+      if (loaded) {
+        setNativePayload(loaded);
+        setNativeStatus('ready');
+      } else {
+        setNativePayload(null);
         setNativeStatus('fallback');
-      } catch {
-        if (!cancelled) {
-          setNativePayload(null);
-          setNativeStatus('fallback');
-        }
       }
-    })();
+    });
 
     return () => {
       cancelled = true;
-      for (const u of revokeQueue) {
-        try {
-          URL.revokeObjectURL(u);
-        } catch {
-          // Ignore already revoked URLs
-        }
-      }
+      unpin();
     };
   }, [mediaSubmissionId, mediaSlotKey, isVideo, fileId, title]);
 

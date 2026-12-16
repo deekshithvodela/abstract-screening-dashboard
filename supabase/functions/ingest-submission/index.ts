@@ -12,6 +12,7 @@ import { generateUniqueEventBlindCode } from '../_shared/blindCode.ts';
 import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
 import { syncDriveFolderPermissions } from '../_shared/drive/DriveFolderPermissions.ts';
 import { mergeKritiExtraSlotsIntoEventConfig } from '../_shared/extraUploadSlots.ts';
+import { warmSubmissionFilePreviewCache } from '../_shared/previewCache.ts';
 import { validateDocumentBytes } from '../_shared/fileMagic.ts';
 import {
   buildSubmissionFilename,
@@ -726,6 +727,8 @@ Deno.serve(async (req) => {
         sha256: string;
         result: { objectPathOrFileId: string; bucketOrFolderId: string; previewUrl: string | null; sizeBytes: number };
         nodeId: string;
+        storageNode: StorageNodeRecord;
+        rawBytes?: Uint8Array;
         structured?: { blocks: unknown[] };
       }> = [];
 
@@ -752,6 +755,7 @@ Deno.serve(async (req) => {
 
         let storedNode = node;
         let storedProvider = provider;
+        let capturedRawBytes: Uint8Array | undefined = item.bytes;
 
         if (item.driveSourceFileId) {
           const srcEntry = item.driveSource ?? { node, provider };
@@ -772,6 +776,7 @@ Deno.serve(async (req) => {
           ) {
             // Cross-node transfer from standby Node A onto active Node C
             const downloadedBytes = await srcEntry.provider.downloadObjectBytes(item.driveSourceFileId);
+            capturedRawBytes = downloadedBytes;
             const uploaded = await provider.uploadBlindDocument({
               eventSlug,
               eventFolderName,
@@ -824,6 +829,8 @@ Deno.serve(async (req) => {
           sha256: result.sha256 || item.sha256,
           result,
           nodeId: storedNode.id,
+          storageNode: storedNode,
+          rawBytes: capturedRawBytes,
           ...(item.role === 'primary' && payload.texts.length > 0
             ? { structured: structuredContentFor(payload.texts) }
             : {}),
@@ -956,6 +963,21 @@ Deno.serve(async (req) => {
           text_reader: stored.some((s) => Boolean(s.structured)),
         },
       });
+
+      // Pre-convert & cache crisp screening files in the background (already running inside EdgeRuntime.waitUntil)
+      for (const s of stored) {
+        await warmSubmissionFilePreviewCache({
+          adminClient,
+          submissionId: reservedSubmissionId,
+          fileSlot: s.role,
+          fileSlotKey: s.role === 'primary' ? 'primary' : s.slotId,
+          submissionVersion: version,
+          driveFileId: s.result.objectPathOrFileId,
+          originalFilename: s.filename,
+          storageNode: s.storageNode,
+          preloadedBytes: s.rawBytes,
+        }).catch(() => undefined);
+      }
     };
 
     if (!reservedSubmissionId) throw new Error('submission reserve failed: no id');

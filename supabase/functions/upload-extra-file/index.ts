@@ -7,12 +7,15 @@ import {
   uploadValidatedExtraFiles,
 } from '../_shared/extraUploadSlots.ts';
 import { sanitizeStorageSegment } from '../_shared/filename.ts';
+import { warmSubmissionFilePreviewCache } from '../_shared/previewCache.ts';
 import {
   createProviderForNode,
   recordUploadUsageAndThresholds,
   selectRoutableStorageNode,
 } from '../_shared/storage/StorageService.ts';
 import { StorageNodeRecord } from '../_shared/storage/StorageProvider.ts';
+
+declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void } | undefined;
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -201,6 +204,27 @@ Deno.serve(async (req) => {
         uploaded_headings: uploadedResults.map((r) => r.item.slot.heading),
       },
     });
+
+    const warmTask = Promise.all(
+      uploadedResults.map(({ item, uploaded }) =>
+        warmSubmissionFilePreviewCache({
+          adminClient,
+          submissionId: sub.id,
+          fileSlot: 'extra',
+          fileSlotKey: item.slot.id,
+          submissionVersion: Number(sub.submission_version || 1),
+          driveFileId: uploaded.objectPathOrFileId,
+          originalFilename: item.file.name,
+          storageNode: node,
+          preloadedBytes: item.bytes,
+        }),
+      ),
+    ).catch((warmErr) =>
+      console.warn('[upload-extra-file] preview cache warmup warning:', warmErr),
+    );
+    if (typeof EdgeRuntime !== 'undefined') {
+      EdgeRuntime.waitUntil(warmTask);
+    }
 
     return jsonResponse(
       {

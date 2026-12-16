@@ -4,7 +4,13 @@ import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts'
 import { extractDocxStructuredContent } from '../_shared/docxExtractor.ts';
 import { GoogleDriveClient } from '../_shared/drive/GoogleDriveClient.ts';
 import { isSensitiveComplianceSlot, resolveServerExtraUploadSlots } from '../_shared/extraSlotConfig.ts';
+import {
+  PREVIEW_CACHE_BUCKET,
+  warmSubmissionFilePreviewCache,
+} from '../_shared/previewCache.ts';
 import { sanitizeStorageSegment } from '../_shared/filename.ts';
+
+declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void } | undefined;
 import { createProviderForNode } from '../_shared/storage/StorageService.ts';
 import { StorageNodeRecord } from '../_shared/storage/StorageProvider.ts';
 
@@ -284,7 +290,7 @@ Deno.serve(async (req) => {
     const { adminClient, profile } = await requireAuthorisedProfile(req);
 
     const body = (await req.json()) as {
-      action?: 'extract' | 'fetch_chronicles_media' | 'fetch_screening_file';
+      action?: 'extract' | 'fetch_chronicles_media' | 'fetch_screening_file' | 'warm_screening_previews';
       submission_id?: string;
       event_id?: string;
       asset_file_id?: string;
@@ -298,11 +304,86 @@ Deno.serve(async (req) => {
     const slotKey = (body.slot_key ?? 'primary').trim() || 'primary';
     const force = Boolean(body.force);
 
-    if (action !== 'fetch_screening_file' && !profile.is_platform_admin && !profile.is_chronicles_team) {
+    if (
+      action !== 'fetch_screening_file' &&
+      action !== 'warm_screening_previews' &&
+      !profile.is_platform_admin &&
+      !profile.is_chronicles_team
+    ) {
       throw new HttpError(
         'Forbidden: Administrator or Kakatiya Chronicles Team access required',
         403,
         'FORBIDDEN',
+      );
+    }
+
+    if (action === 'warm_screening_previews') {
+      if (!eventId) {
+        throw new HttpError('event_id is required', 400, 'INVALID_INPUT');
+      }
+      if (!profile.is_platform_admin) {
+        const { data: thRole } = await adminClient
+          .from('event_roles')
+          .select('id')
+          .eq('event_id', eventId)
+          .eq('profile_id', profile.id)
+          .eq('role', 'team_head')
+          .eq('is_active', true)
+          .maybeSingle();
+        if (!thRole) {
+          throw new HttpError('Forbidden: Admin or Team Head role required', 403, 'FORBIDDEN');
+        }
+      }
+
+      const { data: pendingRows, error: pendErr } = await adminClient
+        .from('submission_files')
+        .select('id, submission_id, file_slot, file_slot_key, submission_version, object_path_or_file_id, original_filename, preview_cache_status, submissions!inner(event_id, status), storage_nodes!inner(node_key, bucket_or_folder_id, provider_type)')
+        .eq('is_current', true)
+        .eq('submissions.event_id', eventId)
+        .neq('submissions.status', 'uploading')
+        .neq('preview_cache_status', 'ready')
+        .neq('preview_cache_status', 'not_applicable')
+        .limit(15);
+
+      if (pendErr) {
+        throw new HttpError(`Failed querying uncached submission files: ${pendErr.message}`, 500, 'DB_ERROR');
+      }
+
+      const batch = (pendingRows ?? []) as Array<{
+        id: string;
+        submission_id: string;
+        file_slot: 'primary' | 'extra';
+        file_slot_key: string | null;
+        submission_version: number;
+        object_path_or_file_id: string;
+        original_filename: string;
+        storage_nodes: StorageNodeRecord;
+      }>;
+
+      let warmedCount = 0;
+      for (const row of batch) {
+        const res = await warmSubmissionFilePreviewCache({
+          adminClient,
+          submissionId: row.submission_id,
+          submissionFileId: row.id,
+          fileSlot: row.file_slot,
+          fileSlotKey: row.file_slot_key,
+          submissionVersion: row.submission_version,
+          driveFileId: row.object_path_or_file_id,
+          originalFilename: row.original_filename,
+          storageNode: row.storage_nodes,
+        });
+        if (res.status === 'ready') warmedCount += 1;
+      }
+
+      return jsonResponse(
+        {
+          success: true,
+          processedCount: batch.length,
+          warmedCount,
+        },
+        200,
+        req,
       );
     }
 
@@ -331,6 +412,8 @@ Deno.serve(async (req) => {
         file_slot: 'primary' | 'extra';
         file_slot_key?: string | null;
         slot_heading?: string | null;
+        preview_cache_path?: string | null;
+        preview_cache_mime?: string | null;
         submissions: SubmissionFileWithContext['submissions'] & {
           external_source?: string | null;
           events: Record<string, unknown> & SubmissionFileWithContext['submissions']['events'];
@@ -412,7 +495,48 @@ Deno.serve(async (req) => {
         }
       }
 
+      // Fast path: serve pre-converted & cached preview directly from Supabase Storage
+      if (rec.preview_cache_path) {
+        const { data: cachedBlob, error: cacheDlErr } = await adminClient.storage
+          .from(PREVIEW_CACHE_BUCKET)
+          .download(rec.preview_cache_path);
+        if (!cacheDlErr && cachedBlob) {
+          const buf = new Uint8Array(await cachedBlob.arrayBuffer());
+          return new Response(buf, {
+            status: 200,
+            headers: {
+              ...getCorsHeaders(req),
+              'Content-Type': rec.preview_cache_mime || 'application/pdf',
+              'Cache-Control': 'private, max-age=600',
+            },
+          });
+        }
+      }
+
       const node = rec.storage_nodes;
+      const warmRes = await warmSubmissionFilePreviewCache({
+        adminClient,
+        submissionId: rec.submission_id,
+        submissionFileId: rec.id,
+        fileSlot: rec.file_slot,
+        fileSlotKey: rec.file_slot_key,
+        submissionVersion: rec.submission_version,
+        driveFileId: rec.object_path_or_file_id,
+        originalFilename: rec.original_filename,
+        storageNode: node,
+      });
+
+      if (warmRes.bytes && warmRes.cacheMime) {
+        return new Response(new Uint8Array(warmRes.bytes), {
+          status: 200,
+          headers: {
+            ...getCorsHeaders(req),
+            'Content-Type': warmRes.cacheMime,
+            'Cache-Control': 'private, max-age=600',
+          },
+        });
+      }
+
       const keyUpper = node.node_key.toUpperCase();
       const refreshToken = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_REFRESH_TOKEN`);
       if (!refreshToken) {

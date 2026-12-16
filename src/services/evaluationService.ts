@@ -209,6 +209,21 @@ export async function fetchScreeningFileMedia(
   });
 }
 
+export async function warmScreeningPreviews(
+  eventId: string,
+): Promise<{ processedCount: number; warmedCount: number }> {
+  if (isLocalSandboxActive()) {
+    return { processedCount: 0, warmedCount: 0 };
+  }
+  return await invokeEdgeFunction<{ processedCount: number; warmedCount: number }>(
+    'extract-chronicles',
+    {
+      action: 'warm_screening_previews',
+      event_id: eventId,
+    },
+  );
+}
+
 export async function adminEditEvaluation(params: {
   evaluationId: string;
   drafts: Record<string, CriterionDraftValue>;

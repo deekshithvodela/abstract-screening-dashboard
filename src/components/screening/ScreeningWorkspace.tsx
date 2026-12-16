@@ -10,7 +10,12 @@ import {
   fetchTeamHeadDriveFolders,
   fetchTeamHeadQueue,
   submitJudgeEvaluation,
+  warmScreeningPreviews,
 } from '../../services/evaluationService';
+import {
+  clearScreeningMediaCache,
+  prefetchScreeningMediaQueue,
+} from '../../utils/screeningMediaCache';
 import {
   JudgeSubmissionItem,
   RubricVersion,
@@ -179,6 +184,50 @@ export function ScreeningWorkspace() {
     setPreviewFileSlot('primary');
     setMobileDetailsOpen(false);
   }, [currentItem?.submission_id]);
+
+  // Clear preview memory cache when switching event or persona/viewMode cleanly
+  useEffect(() => {
+    return () => {
+      clearScreeningMediaCache();
+    };
+  }, [selectedEvent?.id, selectedRound, viewMode]);
+
+  // Quietly trigger event-level preview warmup once per event in oversight mode
+  const warmedEventsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (
+      viewMode === 'team_head' &&
+      (isTeamHead || isAdmin) &&
+      selectedEvent?.id &&
+      !warmedEventsRef.current.has(selectedEvent.id)
+    ) {
+      warmedEventsRef.current.add(selectedEvent.id);
+      warmScreeningPreviews(selectedEvent.id).catch(() => undefined);
+    }
+  }, [viewMode, isTeamHead, isAdmin, selectedEvent?.id]);
+
+  // Lookahead prefetch upcoming & previous submissions so Next -> / Previous feel instant
+  useEffect(() => {
+    if (loading || activeList.length === 0) return;
+    const neighborIndices = [safeIndex + 1, safeIndex + 2, safeIndex - 1].filter(
+      (idx) => idx >= 0 && idx < activeList.length && idx !== safeIndex,
+    );
+    const targets = neighborIndices
+      .map((idx) => activeList[idx])
+      .filter(
+        (item) =>
+          Boolean(item?.drive_file_id) &&
+          !isVideoSubmissionType(item.submission_type),
+      )
+      .map((item) => ({
+        submissionId: item.submission_id,
+        slotKey: 'primary',
+        title: viewMode === 'judge' ? `Submission ${item.blind_code}` : item.title,
+      }));
+    if (targets.length > 0) {
+      prefetchScreeningMediaQueue(targets);
+    }
+  }, [loading, activeList, safeIndex, viewMode]);
 
   const showDepartment = selectedEvent?.requires_department !== false;
 
@@ -800,6 +849,7 @@ export function ScreeningWorkspace() {
 
                   {activeExtra ? (
                     <DriveEmbedViewer
+                      key={`${currentItem.submission_id}-${activeExtra.slot_key}`}
                       previewUrl={activeExtra.drive_preview_url ?? null}
                       fileId={activeExtra.drive_file_id ?? null}
                       title={
@@ -827,6 +877,7 @@ export function ScreeningWorkspace() {
                     />
                   ) : (
                     <DriveEmbedViewer
+                      key={`${currentItem.submission_id}-primary`}
                       previewUrl={currentItem.drive_preview_url ?? currentItem.drive_url}
                       fileId={currentItem.drive_file_id}
                       title={

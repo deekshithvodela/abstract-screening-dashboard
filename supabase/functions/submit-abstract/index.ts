@@ -14,12 +14,15 @@ import {
 } from '../_shared/extraUploadSlots.ts';
 import { validateDocumentBytes } from '../_shared/fileMagic.ts';
 import { buildSubmissionFilename, sanitizeStorageSegment } from '../_shared/filename.ts';
+import { warmSubmissionFilePreviewCache } from '../_shared/previewCache.ts';
 import {
   createProviderForNode,
   recordUploadUsageAndThresholds,
   selectRoutableStorageNode,
 } from '../_shared/storage/StorageService.ts';
 import { StorageNodeRecord } from '../_shared/storage/StorageProvider.ts';
+
+declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void } | undefined;
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -535,6 +538,38 @@ Deno.serve(async (req) => {
         extra_file_headings: extraUploadedResults.map((r) => r.item.slot.heading),
       },
     });
+
+    const warmTask = (async () => {
+      await warmSubmissionFilePreviewCache({
+        adminClient,
+        submissionId: reservedSubmissionId,
+        fileSlot: 'primary',
+        fileSlotKey: 'primary',
+        submissionVersion: nextVersion,
+        driveFileId: uploaded.objectPathOrFileId,
+        originalFilename: file.name,
+        storageNode: node,
+        preloadedBytes: fileBytes,
+      });
+      for (const res of extraUploadedResults) {
+        await warmSubmissionFilePreviewCache({
+          adminClient,
+          submissionId: reservedSubmissionId,
+          fileSlot: 'extra',
+          fileSlotKey: res.item.slot.id,
+          submissionVersion: nextVersion,
+          driveFileId: res.uploaded.objectPathOrFileId,
+          originalFilename: res.item.file.name,
+          storageNode: node,
+          preloadedBytes: res.item.bytes,
+        });
+      }
+    })().catch((warmErr) =>
+      console.warn('[submit-abstract] preview cache warmup warning:', warmErr),
+    );
+    if (typeof EdgeRuntime !== 'undefined') {
+      EdgeRuntime.waitUntil(warmTask);
+    }
 
     const { blind_code: _omittedBlindCode, ...participantSubmission } = finalSub;
 
