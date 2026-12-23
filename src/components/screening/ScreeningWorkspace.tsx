@@ -29,6 +29,31 @@ import { RubricPanel } from './RubricPanel';
 import { StructuredCopyReader } from './StructuredCopyReader';
 import { TeamHeadSidebar } from './TeamHeadSidebar';
 
+function isVideoFilename(filename?: string | null): boolean {
+  return /\.(mp4|mov|webm|mkv|avi|m4v)(\?|$)/i.test(filename ?? '');
+}
+
+function resolveExtraFilesForItem(
+  item: JudgeSubmissionItem | TeamHeadSubmissionItem | null | undefined,
+) {
+  if (!item) return [];
+  if (item.extra_files && item.extra_files.length > 0) {
+    return item.extra_files;
+  }
+  if (item.extra_drive_file_id || item.extra_drive_preview_url) {
+    return [
+      {
+        slot_key: 'slot-1',
+        heading: item.extra_file_heading || 'Additional File',
+        drive_file_id: item.extra_drive_file_id ?? null,
+        drive_preview_url: item.extra_drive_preview_url ?? null,
+        original_filename: item.extra_original_filename ?? 'additional-file',
+      },
+    ];
+  }
+  return [];
+}
+
 export function ScreeningWorkspace() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { profile, hasRoleForEvent } = useAuth();
@@ -192,38 +217,76 @@ export function ScreeningWorkspace() {
     };
   }, [selectedEvent?.id, selectedRound, viewMode]);
 
-  // Quietly trigger event-level preview warmup once per event in oversight mode
+  // Quietly trigger event-level preview warmup once per event in both Judge & Oversight modes
   const warmedEventsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (
-      viewMode === 'team_head' &&
-      (isTeamHead || isAdmin) &&
-      selectedEvent?.id &&
-      !warmedEventsRef.current.has(selectedEvent.id)
-    ) {
-      warmedEventsRef.current.add(selectedEvent.id);
-      warmScreeningPreviews(selectedEvent.id).catch(() => undefined);
+    const canWarm =
+      (viewMode === 'team_head' && (isTeamHead || isAdmin)) ||
+      (viewMode === 'judge' && (isJudge || isAdmin));
+    if (!canWarm || !selectedEvent?.id || warmedEventsRef.current.has(selectedEvent.id)) {
+      return;
     }
-  }, [viewMode, isTeamHead, isAdmin, selectedEvent?.id]);
+    const eventId = selectedEvent.id;
+    warmedEventsRef.current.add(eventId);
+    let cancelled = false;
+    void (async () => {
+      try {
+        for (let pass = 0; pass < 4; pass++) {
+          if (cancelled) break;
+          const res = await warmScreeningPreviews(eventId);
+          if (!res || !res.remainingCount || res.processedCount === 0) break;
+        }
+      } catch {
+        // Non-blocking background cache warmup
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode, isTeamHead, isJudge, isAdmin, selectedEvent?.id]);
 
-  // Lookahead prefetch upcoming & previous submissions so Next -> / Previous feel instant
+  // Preload current submission's additional documents + neighbor abstracts & extra files cleanly
   useEffect(() => {
     if (loading || activeList.length === 0) return;
-    const neighborIndices = [safeIndex + 1, safeIndex + 2, safeIndex - 1].filter(
+    const targets: Array<{ submissionId: string; slotKey?: string; title?: string }> = [];
+
+    const active = activeList[safeIndex];
+    if (active) {
+      const activeTitle = viewMode === 'judge' ? `Submission ${active.blind_code}` : active.title;
+      for (const ef of resolveExtraFilesForItem(active)) {
+        if (!ef.drive_file_id || isVideoFilename(ef.original_filename)) continue;
+        targets.push({
+          submissionId: active.submission_id,
+          slotKey: ef.slot_key,
+          title: `${activeTitle} — ${ef.heading}`,
+        });
+      }
+    }
+
+    const neighborIndices = [safeIndex + 1, safeIndex - 1, safeIndex + 2].filter(
       (idx) => idx >= 0 && idx < activeList.length && idx !== safeIndex,
     );
-    const targets = neighborIndices
-      .map((idx) => activeList[idx])
-      .filter(
-        (item) =>
-          Boolean(item?.drive_file_id) &&
-          !isVideoSubmissionType(item.submission_type),
-      )
-      .map((item) => ({
-        submissionId: item.submission_id,
-        slotKey: 'primary',
-        title: viewMode === 'judge' ? `Submission ${item.blind_code}` : item.title,
-      }));
+    for (const idx of neighborIndices) {
+      const item = activeList[idx];
+      if (!item) continue;
+      const itemTitle = viewMode === 'judge' ? `Submission ${item.blind_code}` : item.title;
+      if (item.drive_file_id && !isVideoSubmissionType(item.submission_type)) {
+        targets.push({
+          submissionId: item.submission_id,
+          slotKey: 'primary',
+          title: itemTitle,
+        });
+      }
+      for (const ef of resolveExtraFilesForItem(item)) {
+        if (!ef.drive_file_id || isVideoFilename(ef.original_filename)) continue;
+        targets.push({
+          submissionId: item.submission_id,
+          slotKey: ef.slot_key,
+          title: `${itemTitle} — ${ef.heading}`,
+        });
+      }
+    }
+
     if (targets.length > 0) {
       prefetchScreeningMediaQueue(targets);
     }
@@ -791,20 +854,7 @@ export function ScreeningWorkspace() {
             </div>
 
             {(() => {
-              const extraFilesList =
-                currentItem.extra_files && currentItem.extra_files.length > 0
-                  ? currentItem.extra_files
-                  : currentItem.extra_drive_file_id || currentItem.extra_drive_preview_url
-                    ? [
-                        {
-                          slot_key: 'slot-1',
-                          heading: currentItem.extra_file_heading || 'Additional File',
-                          drive_file_id: currentItem.extra_drive_file_id ?? null,
-                          drive_preview_url: currentItem.extra_drive_preview_url ?? null,
-                          original_filename: currentItem.extra_original_filename ?? 'additional-file',
-                        },
-                      ]
-                    : [];
+              const extraFilesList = resolveExtraFilesForItem(currentItem);
               const activeExtra =
                 extraFilesList.find((ef) => ef.slot_key === previewFileSlot) ?? null;
 
@@ -857,9 +907,7 @@ export function ScreeningWorkspace() {
                           ? `Submission ${currentItem.blind_code} — ${activeExtra.heading}`
                           : `${currentItem.title} — ${activeExtra.heading}`
                       }
-                      isVideo={/\.(mp4|mov|webm|mkv|avi|m4v)(\?|$)/i.test(
-                        activeExtra.original_filename ?? '',
-                      )}
+                      isVideo={isVideoFilename(activeExtra.original_filename)}
                       hideExternalLink={viewMode === 'judge'}
                       screeningMediaContext={{
                         submissionId: currentItem.submission_id,

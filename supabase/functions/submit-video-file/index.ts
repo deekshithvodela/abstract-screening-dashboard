@@ -13,6 +13,7 @@ import {
 } from '../_shared/extraUploadSlots.ts';
 import { resolveVideoUploadSpec } from '../_shared/fileMagic.ts';
 import { buildSubmissionFilename, sanitizeStorageSegment } from '../_shared/filename.ts';
+import { warmSubmissionFilePreviewCache } from '../_shared/previewCache.ts';
 import {
   createProviderForNode,
   recordUploadUsageAndThresholds,
@@ -581,6 +582,29 @@ Deno.serve(async (req) => {
           extra_files_count: extraUploadedResults.length,
         },
       });
+
+      if (extraUploadedResults.length > 0) {
+        const warmTask = Promise.all(
+          extraUploadedResults.map((res) =>
+            warmSubmissionFilePreviewCache({
+              adminClient,
+              submissionId: sub.id,
+              fileSlot: 'extra',
+              fileSlotKey: res.item.slot.id,
+              submissionVersion: nextVersion,
+              driveFileId: res.uploaded.objectPathOrFileId,
+              originalFilename: res.item.file.name,
+              storageNode: node,
+              preloadedBytes: res.item.bytes,
+            }),
+          ),
+        ).catch((warmErr) =>
+          console.warn('[submit-video-file] preview cache warmup warning:', warmErr),
+        );
+        if (typeof EdgeRuntime !== 'undefined') {
+          EdgeRuntime.waitUntil(warmTask);
+        }
+      }
 
       const { blind_code: _omittedBlindCode, ...participantSubmission } = finalSub;
 

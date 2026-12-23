@@ -39,48 +39,104 @@ function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
 export function remapInvisibleLightInk(data: Uint8ClampedArray): {
   remapped: boolean;
   nonTransparentCount: number;
+  visibleInkCount: number;
 } {
   const totalPixels = Math.floor(data.length / 4);
-  if (totalPixels === 0) return { remapped: false, nonTransparentCount: 0 };
+  if (totalPixels === 0) {
+    return { remapped: false, nonTransparentCount: 0, visibleInkCount: 0 };
+  }
 
   let nonTransparentCount = 0;
+  let pureWhiteCount = 0;
+  let visibleInkCount = 0;
   let brightInkCount = 0;
   let darkInkCount = 0;
+  let faintNeutralInkCount = 0;
 
   for (let i = 0; i < data.length; i += 4) {
     const a = data[i + 3];
     if (a <= 20) continue;
     nonTransparentCount++;
-    const lum = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
-    if (lum > 185) {
-      brightInkCount++;
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+
+    if (r >= 248 && g >= 248 && b >= 248) {
+      pureWhiteCount++;
     } else {
-      darkInkCount++;
+      visibleInkCount++;
+      if (lum > 185) {
+        brightInkCount++;
+        if (lum <= 245 && chroma <= 36) {
+          faintNeutralInkCount++;
+        }
+      } else {
+        if (lum >= 160 && chroma <= 36) {
+          faintNeutralInkCount++;
+        }
+        if (lum <= 155) {
+          darkInkCount++;
+        }
+      }
     }
   }
 
   const coverage = nonTransparentCount / totalPixels;
-  const isSparseLightInk =
+  const totalBrightPixels = brightInkCount + pureWhiteCount;
+  const isSparseTransparentLightInk =
     nonTransparentCount > 0 &&
     coverage < 0.35 &&
-    brightInkCount >= 20 &&
+    totalBrightPixels >= 20 &&
     darkInkCount < nonTransparentCount * 0.12;
 
-  if (!isSparseLightInk) {
-    return { remapped: false, nonTransparentCount };
-  }
-
-  for (let i = 0; i < data.length; i += 4) {
-    if (data[i + 3] <= 20) continue;
-    const lum = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
-    if (lum > 185) {
-      data[i] = 28;
-      data[i + 1] = 46;
-      data[i + 2] = 56;
+  if (isSparseTransparentLightInk) {
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] <= 20) continue;
+      const lum = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+      if (lum > 185) {
+        data[i] = 28;
+        data[i + 1] = 46;
+        data[i + 2] = 56;
+      }
     }
+    return {
+      remapped: true,
+      nonTransparentCount,
+      visibleInkCount: Math.max(visibleInkCount, totalBrightPixels),
+    };
   }
 
-  return { remapped: true, nonTransparentCount };
+  const isOpaqueWhitePaperWithFaintInk =
+    nonTransparentCount >= totalPixels * 0.75 &&
+    pureWhiteCount >= nonTransparentCount * 0.7 &&
+    darkInkCount <= totalPixels * 0.006 &&
+    faintNeutralInkCount >= 20;
+
+  if (isOpaqueWhitePaperWithFaintInk) {
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] <= 20) continue;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      if (r >= 248 && g >= 248 && b >= 248) continue;
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      if (lum >= 160 && lum <= 245 && chroma <= 36) {
+        data[i] = 28;
+        data[i + 1] = 46;
+        data[i + 2] = 56;
+      }
+    }
+    return {
+      remapped: true,
+      nonTransparentCount,
+      visibleInkCount,
+    };
+  }
+
+  return { remapped: false, nonTransparentCount, visibleInkCount };
 }
 
 function computeSafePdfScale(baseWidth: number, baseHeight: number): number {
@@ -186,9 +242,9 @@ export async function renderPdfBytesToHighResImages(
           renderCtx.putImageData(imgData, 0, 0);
         }
 
-        // 2. If page rendered visually empty, retry with built-in glyph path renderer / text fallback
+        // 2. If page rendered visually empty (transparent or white-on-white), retry with glyph paths / text fallback
         let fallbackTextLines: string[] | null = null;
-        if (audit.nonTransparentCount < 10) {
+        if (!audit.remapped && audit.visibleInkCount < 10) {
           const textContent = await page.getTextContent().catch(() => null);
           const rawStrs = (textContent?.items ?? [])
             .map((it) => ('str' in it ? String(it.str ?? '') : ''))
@@ -224,7 +280,7 @@ export async function renderPdfBytesToHighResImages(
                 }
               }
             }
-            if (audit.nonTransparentCount < 10) {
+            if (!audit.remapped && audit.visibleInkCount < 10) {
               fallbackTextLines = [rawStrs.join(' ')];
             }
           }
@@ -296,16 +352,27 @@ export async function imageBytesToHighResPng(
     const height = Math.max(1, img.naturalHeight);
     let pngBlob: Blob = rawBlob;
 
-    if (contentType !== 'image/png' && typeof document !== 'undefined') {
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0);
-        pngBlob = await canvasToPngBlob(canvas);
+    if (typeof document !== 'undefined') {
+      const renderCanvas = document.createElement('canvas');
+      renderCanvas.width = width;
+      renderCanvas.height = height;
+      const renderCtx = renderCanvas.getContext('2d', { willReadFrequently: true });
+      const paperCanvas = document.createElement('canvas');
+      paperCanvas.width = width;
+      paperCanvas.height = height;
+      const paperCtx = paperCanvas.getContext('2d');
+
+      if (renderCtx && paperCtx) {
+        renderCtx.drawImage(img, 0, 0);
+        const imgData = renderCtx.getImageData(0, 0, width, height);
+        const audit = remapInvisibleLightInk(imgData.data);
+        if (audit.remapped) {
+          renderCtx.putImageData(imgData, 0, 0);
+        }
+        paperCtx.fillStyle = '#ffffff';
+        paperCtx.fillRect(0, 0, width, height);
+        paperCtx.drawImage(renderCanvas, 0, 0);
+        pngBlob = await canvasToPngBlob(paperCanvas);
       }
     }
 

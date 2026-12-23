@@ -6,7 +6,7 @@ export type CachedNativeMedia =
   | { kind: 'image'; objectUrl: string }
   | { kind: 'text'; text: string };
 
-const MAX_CACHED_ENTRIES = 8;
+const MAX_CACHED_ENTRIES = 24;
 
 const mediaCache = new Map<string, CachedNativeMedia>();
 const inFlightLoads = new Map<string, Promise<CachedNativeMedia | null>>();
@@ -98,8 +98,14 @@ export async function loadScreeningMedia(
           const pages = await renderPdfBytesToHighResImages(res.bytes, title);
           decoded = { kind: 'pages', pages };
         } else if (ctype.startsWith('image/')) {
-          const blob = new Blob([res.bytes.slice()], { type: ctype });
-          decoded = { kind: 'image', objectUrl: URL.createObjectURL(blob) };
+          try {
+            const { imageBytesToHighResPng } = await import('./pdfToImages');
+            const rendered = await imageBytesToHighResPng(res.bytes, ctype, title);
+            decoded = { kind: 'pages', pages: [rendered] };
+          } catch {
+            const blob = new Blob([res.bytes.slice()], { type: ctype });
+            decoded = { kind: 'image', objectUrl: URL.createObjectURL(blob) };
+          }
         } else if (ctype.startsWith('text/')) {
           decoded = { kind: 'text', text: new TextDecoder('utf-8').decode(res.bytes) };
         }

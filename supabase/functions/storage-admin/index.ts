@@ -16,6 +16,7 @@ import {
 import { DEFAULT_VIDEO_EXTENSIONS, validateDocumentBytes } from '../_shared/fileMagic.ts';
 import { buildSubmissionFilename, sanitizeStorageSegment } from '../_shared/filename.ts';
 import { signHmac } from '../_shared/hmac.ts';
+import { warmSubmissionFilePreviewCache } from '../_shared/previewCache.ts';
 import {
   diffKritiSubmissionsAgainstCentral,
   filterUntrackedDriveFiles,
@@ -1201,6 +1202,7 @@ Deno.serve(async (req) => {
         const storedRows: Array<{
           item: (typeof itemsToStore)[number];
           nodeId: string;
+          storageNode: StorageNodeRecord;
           result: { objectPathOrFileId: string; bucketOrFolderId: string; previewUrl: string | null; sizeBytes: number };
         }> = [];
 
@@ -1216,6 +1218,7 @@ Deno.serve(async (req) => {
           });
 
           let targetNodeId = destNode.id;
+          let targetStorageNode: StorageNodeRecord = destNode;
           let uploaded: { objectPathOrFileId: string; bucketOrFolderId: string; previewUrl: string | null; sizeBytes: number };
 
           if (item.bytes) {
@@ -1243,8 +1246,14 @@ Deno.serve(async (req) => {
               sourceFileId: item.driveFileId!,
             });
             targetNodeId = srcRow.id;
+            targetStorageNode = srcRow as StorageNodeRecord;
           }
-          storedRows.push({ item, nodeId: targetNodeId, result: uploaded });
+          storedRows.push({
+            item,
+            nodeId: targetNodeId,
+            storageNode: targetStorageNode,
+            result: uploaded,
+          });
         }
 
         const extraItems = storedRows.filter((r) => r.item.role === 'extra');
@@ -1337,6 +1346,25 @@ Deno.serve(async (req) => {
             mode: isMultipart ? 'admin_upload' : 'drive_inbox_attach',
           },
         });
+
+        const warmRecoveredTask = Promise.all(
+          storedRows.map((r) =>
+            warmSubmissionFilePreviewCache({
+              adminClient,
+              submissionId: submissionId!,
+              fileSlot: r.item.role,
+              fileSlotKey: r.item.role === 'primary' ? 'primary' : r.item.slotId,
+              submissionVersion: version,
+              driveFileId: r.result.objectPathOrFileId,
+              originalFilename: r.item.filename,
+              storageNode: r.storageNode,
+              preloadedBytes: r.item.bytes ?? undefined,
+            }),
+          ),
+        ).catch(() => undefined);
+        if (typeof EdgeRuntime !== 'undefined') {
+          EdgeRuntime.waitUntil(warmRecoveredTask);
+        }
 
         return jsonResponse(
           { success: true, submission_id: submissionId, blind_code: blindCode, node_key: destNode.node_key },

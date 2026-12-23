@@ -322,19 +322,19 @@ Deno.serve(async (req) => {
         throw new HttpError('event_id is required', 400, 'INVALID_INPUT');
       }
       if (!profile.is_platform_admin) {
-        const { data: thRole } = await adminClient
+        const { data: roleRows } = await adminClient
           .from('event_roles')
-          .select('id')
+          .select('id, role')
           .eq('event_id', eventId)
           .eq('profile_id', profile.id)
-          .eq('role', 'team_head')
-          .eq('is_active', true)
-          .maybeSingle();
-        if (!thRole) {
-          throw new HttpError('Forbidden: Admin or Team Head role required', 403, 'FORBIDDEN');
+          .in('role', ['team_head', 'judge'])
+          .eq('is_active', true);
+        if (!roleRows || roleRows.length === 0) {
+          throw new HttpError('Forbidden: Admin, Team Head, or Judge role required', 403, 'FORBIDDEN');
         }
       }
 
+      const batchLimit = 25;
       const { data: pendingRows, error: pendErr } = await adminClient
         .from('submission_files')
         .select('id, submission_id, file_slot, file_slot_key, submission_version, object_path_or_file_id, original_filename, preview_cache_status, submissions!inner(event_id, status), storage_nodes!inner(node_key, bucket_or_folder_id, provider_type)')
@@ -343,13 +343,13 @@ Deno.serve(async (req) => {
         .neq('submissions.status', 'uploading')
         .neq('preview_cache_status', 'ready')
         .neq('preview_cache_status', 'not_applicable')
-        .limit(15);
+        .limit(batchLimit + 1);
 
       if (pendErr) {
         throw new HttpError(`Failed querying uncached submission files: ${pendErr.message}`, 500, 'DB_ERROR');
       }
 
-      const batch = (pendingRows ?? []) as Array<{
+      const allPending = (pendingRows ?? []) as Array<{
         id: string;
         submission_id: string;
         file_slot: 'primary' | 'extra';
@@ -359,6 +359,9 @@ Deno.serve(async (req) => {
         original_filename: string;
         storage_nodes: StorageNodeRecord;
       }>;
+
+      const hasMore = allPending.length > batchLimit;
+      const batch = allPending.slice(0, batchLimit);
 
       let warmedCount = 0;
       for (const row of batch) {
@@ -381,6 +384,7 @@ Deno.serve(async (req) => {
           success: true,
           processedCount: batch.length,
           warmedCount,
+          remainingCount: hasMore ? 1 : 0,
         },
         200,
         req,
@@ -392,16 +396,34 @@ Deno.serve(async (req) => {
         throw new HttpError('submission_id is required', 400, 'INVALID_INPUT');
       }
 
-      const fileQuery = adminClient
-        .from('submission_files')
-        .select('*, submissions!inner(*, events!inner(*)), storage_nodes!inner(*)')
-        .eq('submission_id', submissionId)
-        .eq('is_current', true);
+      const buildFileQuery = () =>
+        adminClient
+          .from('submission_files')
+          .select('*, submissions!inner(*, events!inner(*)), storage_nodes!inner(*)')
+          .eq('submission_id', submissionId)
+          .eq('is_current', true);
 
-      const { data: matchedRows, error: fileErr } =
-        slotKey === 'primary'
-          ? await fileQuery.eq('file_slot', 'primary').limit(1)
-          : await fileQuery.eq('file_slot', 'extra').eq('file_slot_key', slotKey).limit(1);
+      let matchedRows: unknown[] | null = null;
+      let fileErr: { message: string } | null = null;
+
+      if (slotKey === 'primary') {
+        const res = await buildFileQuery().eq('file_slot', 'primary').limit(1);
+        matchedRows = res.data;
+        fileErr = res.error;
+      } else {
+        const exactRes = await buildFileQuery()
+          .eq('file_slot', 'extra')
+          .eq('file_slot_key', slotKey)
+          .limit(1);
+        matchedRows = exactRes.data;
+        fileErr = exactRes.error;
+
+        if (!fileErr && (!matchedRows || matchedRows.length === 0) && slotKey === 'slot-1') {
+          const fallbackRes = await buildFileQuery().eq('file_slot', 'extra').limit(1);
+          matchedRows = fallbackRes.data;
+          fileErr = fallbackRes.error;
+        }
+      }
 
       const fileRow = Array.isArray(matchedRows) ? matchedRows[0] : null;
       if (fileErr || !fileRow) {

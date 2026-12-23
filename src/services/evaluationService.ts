@@ -211,17 +211,18 @@ export async function fetchScreeningFileMedia(
 
 export async function warmScreeningPreviews(
   eventId: string,
-): Promise<{ processedCount: number; warmedCount: number }> {
+): Promise<{ processedCount: number; warmedCount: number; remainingCount?: number }> {
   if (isLocalSandboxActive()) {
-    return { processedCount: 0, warmedCount: 0 };
+    return { processedCount: 0, warmedCount: 0, remainingCount: 0 };
   }
-  return await invokeEdgeFunction<{ processedCount: number; warmedCount: number }>(
-    'extract-chronicles',
-    {
-      action: 'warm_screening_previews',
-      event_id: eventId,
-    },
-  );
+  return await invokeEdgeFunction<{
+    processedCount: number;
+    warmedCount: number;
+    remainingCount?: number;
+  }>('extract-chronicles', {
+    action: 'warm_screening_previews',
+    event_id: eventId,
+  });
 }
 
 export async function adminEditEvaluation(params: {
