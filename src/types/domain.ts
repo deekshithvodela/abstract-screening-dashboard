@@ -20,6 +20,8 @@ export interface Profile {
   id: string;
   auth_user_id: string | null;
   email: string;
+  username?: string | null;
+  auth_type?: 'google' | 'username';
   full_name: string;
   phone: string | null;
   college: string | null;

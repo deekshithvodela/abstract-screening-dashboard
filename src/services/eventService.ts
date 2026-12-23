@@ -8,7 +8,7 @@ import {
   SubmissionRound,
 } from '../types/domain';
 import { isLocalSandboxActive, localSandbox } from '../testing/localSandbox';
-import { getSupabaseClient } from './supabaseClient';
+import { getSupabaseClient, invokeEdgeFunction } from './supabaseClient';
 
 export async function fetchAccessibleEvents(): Promise<EventRecord[]> {
   if (isLocalSandboxActive()) return localSandbox.fetchAccessibleEvents();
@@ -351,6 +351,57 @@ export async function fetchAllMembersWithRoles(): Promise<MemberWithRoles[]> {
     eventRoles: rolesByProfile.get(profile.id) ?? [],
     registrations: regsByProfile.get(profile.id) ?? [],
   }));
+}
+
+export interface BatchUsernameAccountInput {
+  fullName: string;
+  username: string;
+  password: string;
+}
+
+export interface CreateUsernameStaffBatchInput {
+  accounts: BatchUsernameAccountInput[];
+  isPlatformAdmin: boolean;
+  isChroniclesTeam: boolean;
+  assignments: Array<{ eventId: string; role: EventRoleType }>;
+}
+
+export interface CreatedUsernameStaffAccount {
+  profileId: string;
+  fullName: string;
+  username: string;
+  email: string;
+}
+
+export async function createUsernameStaffBatch(
+  params: CreateUsernameStaffBatchInput,
+): Promise<CreatedUsernameStaffAccount[]> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.createUsernameStaffBatch(params);
+  }
+  const res = await invokeEdgeFunction<{ created: CreatedUsernameStaffAccount[] }>(
+    'manage-staff-auth',
+    {
+      action: 'create_batch',
+      ...params,
+    },
+  );
+  return res.created ?? [];
+}
+
+export async function resetStaffPassword(
+  profileId: string,
+  newPassword: string,
+): Promise<void> {
+  if (isLocalSandboxActive()) {
+    localSandbox.resetStaffPassword(profileId, newPassword);
+    return;
+  }
+  await invokeEdgeFunction<{ success: boolean }>('manage-staff-auth', {
+    action: 'reset_password',
+    profileId,
+    newPassword,
+  });
 }
 
 export async function saveMemberRoleAllocations(

@@ -151,7 +151,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     void runRevalidate({ showLoading: false });
-    if (isLocalSandboxActive() || !isSupabaseConfigured()) return;
+    if (isLocalSandboxActive()) {
+      const handleLocalAuthChanged = () => {
+        void runRevalidate({ showLoading: true });
+      };
+      window.addEventListener('kriti-local-auth-changed', handleLocalAuthChanged);
+      return () => {
+        window.removeEventListener('kriti-local-auth-changed', handleLocalAuthChanged);
+      };
+    }
+    if (!isSupabaseConfigured()) return;
     const supabase = getSupabaseClient();
     const {
       data: { subscription },

@@ -1,5 +1,6 @@
 import { formatRoundMasterFolder, sanitizeStorageSegment } from '../filename.ts';
 import { resolveDriveNodeFolderId } from '../storage/StorageProvider.ts';
+import { isSyntheticCredentialEmail } from '../usernameAuth.ts';
 import { GoogleDriveClient } from './GoogleDriveClient.ts';
 
 export interface DrivePermissionSyncSummary {
@@ -76,7 +77,7 @@ export async function syncDriveFolderPermissions(
 
   for (const raw of profilesRes.data ?? []) {
     const email = String(raw.email ?? '').trim().toLowerCase();
-    if (!email) continue;
+    if (!email || isSyntheticCredentialEmail(email)) continue;
     managedEmails.add(email);
     if (raw.is_active) {
       activeEmailByProfileId.set(String(raw.id), email);

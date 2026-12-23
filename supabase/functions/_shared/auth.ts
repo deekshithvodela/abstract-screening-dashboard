@@ -1,9 +1,12 @@
 import { createClient, SupabaseClient } from 'npm:@supabase/supabase-js@2.49.1';
+import { isSyntheticCredentialEmail } from './usernameAuth.ts';
 
 export interface AuthenticatedProfile {
   id: string;
   auth_user_id: string | null;
   email: string;
+  username?: string | null;
+  auth_type?: 'google' | 'username' | string | null;
   full_name: string;
   phone: string | null;
   college: string | null;
@@ -73,17 +76,33 @@ export async function requireAuthorisedProfile(req: Request): Promise<{
 }> {
   const { adminClient, authUser } = await requireAuthenticatedUser(req);
   const bootstrapAdmins = parseInitialAdminEmails();
-  const isBootstrapAdmin = bootstrapAdmins.has(authUser.email);
+  const isBootstrapAdmin =
+    !isSyntheticCredentialEmail(authUser.email) && bootstrapAdmins.has(authUser.email);
 
-  const { data: existing, error: fetchError } = await adminClient
+  const byAuthId = await adminClient
     .from('profiles')
     .select('*')
-    .eq('email', authUser.email)
+    .eq('auth_user_id', authUser.id)
     .maybeSingle();
 
-  if (fetchError) {
-    console.error('[auth] profile lookup failed:', fetchError.message);
+  if (byAuthId.error) {
+    console.error('[auth] profile lookup by auth_user_id failed:', byAuthId.error.message);
     throw new HttpError('Unable to verify account profile right now', 500, 'DB_ERROR');
+  }
+
+  let existing = byAuthId.data;
+  if (!existing) {
+    const byEmail = await adminClient
+      .from('profiles')
+      .select('*')
+      .eq('email', authUser.email)
+      .maybeSingle();
+
+    if (byEmail.error) {
+      console.error('[auth] profile lookup failed:', byEmail.error.message);
+      throw new HttpError('Unable to verify account profile right now', 500, 'DB_ERROR');
+    }
+    existing = byEmail.data;
   }
 
   let profile = existing as AuthenticatedProfile | null;
@@ -91,7 +110,7 @@ export async function requireAuthorisedProfile(req: Request): Promise<{
   if (!profile) {
     if (!isBootstrapAdmin) {
       throw new HttpError(
-        'Access denied: your Google account is not whitelisted for any event or role.',
+        'Access denied: your account is not whitelisted for any event or role.',
         403,
         'NOT_WHITELISTED',
       );

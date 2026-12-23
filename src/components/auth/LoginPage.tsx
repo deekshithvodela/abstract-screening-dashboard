@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react';
 import { isSupabaseConfigured } from '../../config/env';
-import { signInWithGoogleOAuth } from '../../services/authService';
+import { signInWithGoogleOAuth, signInWithUsernamePassword } from '../../services/authService';
 import { isLocalSandboxActive } from '../../testing/localSandbox';
 import { LoginLegalModal, LoginLegalModalType } from './LoginLegalModal';
 
@@ -9,6 +9,9 @@ export function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [legalModal, setLegalModal] = useState<LoginLegalModalType | null>(null);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   const handleGoogleSignIn = async () => {
     setBusy(true);
@@ -17,6 +20,19 @@ export function LoginPage() {
       await signInWithGoogleOAuth();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to start Google sign-in');
+      setBusy(false);
+    }
+  };
+
+  const handleUsernameSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await signInWithUsernamePassword(username, password);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid username or password');
+    } finally {
       setBusy(false);
     }
   };
@@ -55,7 +71,8 @@ export function LoginPage() {
 
         <div className="alert info" style={{ marginBottom: '20px' }}>
           Access is restricted to pre-registered delegates, assigned judges, team heads, and
-          administrators. Please sign in with your authorised Google account.
+          administrators. Sign in with Google, or use an administrator-issued judge username &amp;
+          password.
         </div>
 
         {!isSupabaseConfigured() && (
@@ -80,11 +97,103 @@ export function LoginPage() {
           disabled={busy || (!isSupabaseConfigured() && !isLocalSandboxActive())}
         >
           {busy
-            ? 'Redirecting to Google...'
+            ? 'Signing in...'
             : isLocalSandboxActive()
               ? 'Enter Local Test Sandbox (Simulated Google Sign-In)'
               : 'Sign in with Google'}
         </button>
+
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            margin: '18px 0 14px',
+            color: 'var(--text-muted)',
+            fontSize: '11px',
+            fontWeight: 600,
+            letterSpacing: '0.06em',
+            textTransform: 'uppercase',
+          }}
+        >
+          <span style={{ flex: 1, height: '1px', background: 'var(--border)' }} aria-hidden="true" />
+          <span>Or judge / staff credentials</span>
+          <span style={{ flex: 1, height: '1px', background: 'var(--border)' }} aria-hidden="true" />
+        </div>
+
+        <form
+          onSubmit={handleUsernameSignIn}
+          style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
+        >
+          <div>
+            <label className="field-label" htmlFor="login-username">
+              Username
+            </label>
+            <input
+              id="login-username"
+              type="text"
+              className="input"
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="e.g. judge01 (no @ required)"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              disabled={busy}
+            />
+          </div>
+
+          <div>
+            <label className="field-label" htmlFor="login-password">
+              Password
+            </label>
+            <div style={{ position: 'relative' }}>
+              <input
+                id="login-password"
+                type={showPassword ? 'text' : 'password'}
+                className="input"
+                style={{ paddingRight: '40px' }}
+                autoComplete="current-password"
+                placeholder="Enter your password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                disabled={busy}
+              />
+              <button
+                type="button"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setShowPassword((prev) => !prev)}
+                disabled={busy}
+                style={{
+                  position: 'absolute',
+                  right: '6px',
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  background: 'transparent',
+                  border: 'none',
+                  padding: '6px',
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {showPassword ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            className="btn"
+            style={{ width: '100%', padding: '11px 16px' }}
+            disabled={busy || (!isSupabaseConfigured() && !isLocalSandboxActive())}
+          >
+            <KeyRound size={15} aria-hidden="true" />
+            {busy ? 'Signing in...' : 'Sign in with Username'}
+          </button>
+        </form>
 
         <div
           aria-label="Copyright and legal notices"

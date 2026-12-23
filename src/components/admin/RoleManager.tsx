@@ -1,28 +1,84 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Search, SlidersHorizontal, Trash2, UserPlus, Users, X } from 'lucide-react';
+import {
+  Copy,
+  Download,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useDialogA11y } from '../../hooks/useDialogA11y';
 import { useEventContext } from '../../hooks/useEventContext';
 import {
+  createUsernameStaffBatch,
   fetchAllMembersWithRoles,
   MemberWithRoles,
+  resetStaffPassword,
   revokeEventRole,
   saveMemberRoleAllocations,
 } from '../../services/eventService';
 import { syncDriveFolderPermissions } from '../../services/storageAdminService';
-import { EventRoleType } from '../../types/domain';
+import { EventRoleType, Profile } from '../../types/domain';
+import { copyPlainText } from '../../utils/clipboard';
+import { downloadCsv } from '../../utils/exportCsv';
+import {
+  formatAccountIdentifier,
+  isSimplePasswordValid,
+  isSyntheticCredentialEmail,
+  isValidPlainUsername,
+  normalizePlainUsername,
+  SIMPLE_PASSWORD_MIN_LENGTH,
+} from '../../utils/usernameAuth';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { StatusBadge } from '../common/StatusBadge';
 
 type StaffScopeFilter = 'all' | 'admins' | 'chronicles' | 'judges' | 'team_heads';
 type AllocatableRoleOption = EventRoleType | 'platform_admin' | 'chronicles_team';
+type AllocateDrawerMode = 'google' | 'username';
 
 interface DraftAllocationRow {
   key: string;
   role: AllocatableRoleOption;
   eventId: string;
+}
+
+interface DraftUsernameAccountRow {
+  key: string;
+  fullName: string;
+  username: string;
+  password: string;
+}
+
+interface CreatedCredentialSummary {
+  fullName: string;
+  username: string;
+  password: string;
+}
+
+function generateReadablePassword(): string {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const length = 8;
+  const bytes = new Uint8Array(length);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+}
+
+function isUsernameCredentialProfile(profile: Pick<Profile, 'email' | 'auth_type'>): boolean {
+  return profile.auth_type === 'username' || isSyntheticCredentialEmail(profile.email);
 }
 
 function keyForPair(eventId: string, role: EventRoleType): string {
@@ -69,8 +125,14 @@ export function RoleManager() {
 
   // Compact Dropdown Role Builder (collapsed by default behind "+ Allocate Roles" button)
   const [allocateOpen, setAllocateOpen] = useState(false);
+  const [allocateMode, setAllocateMode] = useState<AllocateDrawerMode>('google');
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
+  const [batchAccounts, setBatchAccounts] = useState<DraftUsernameAccountRow[]>([
+    { key: 'acc-initial', fullName: '', username: '', password: '' },
+  ]);
+  const [createdHandover, setCreatedHandover] = useState<CreatedCredentialSummary[] | null>(null);
+  const [handoverCopied, setHandoverCopied] = useState(false);
   const [draftRows, setDraftRows] = useState<DraftAllocationRow[]>([
     { key: 'row-initial', role: 'judge', eventId: '' },
   ]);
@@ -87,6 +149,11 @@ export function RoleManager() {
   const [modalChronicles, setModalChronicles] = useState(false);
   const [modalActive, setModalActive] = useState(true);
   const [modalPairs, setModalPairs] = useState<Set<string>>(() => new Set());
+  const [modalNewPassword, setModalNewPassword] = useState('');
+  const [modalPasswordMsg, setModalPasswordMsg] = useState<{
+    text: string;
+    type: 'success' | 'error';
+  } | null>(null);
   const roleModalRef = useRef<HTMLDivElement>(null);
 
   useBodyScrollLock(Boolean(editingMember));
@@ -172,6 +239,57 @@ export function RoleManager() {
     setDraftRows((prev) => (prev.length > 1 ? prev.filter((r) => r.key !== rowKey) : prev));
   };
 
+  const handleAddBatchAccountRow = () => {
+    setBatchAccounts((prev) => [
+      ...prev,
+      {
+        key: `acc-${Date.now()}-${prev.length}`,
+        fullName: '',
+        username: '',
+        password: '',
+      },
+    ]);
+  };
+
+  const handleUpdateBatchAccountRow = (
+    rowKey: string,
+    patch: Partial<Pick<DraftUsernameAccountRow, 'fullName' | 'username' | 'password'>>,
+  ) => {
+    setBatchAccounts((prev) =>
+      prev.map((row) => (row.key === rowKey ? { ...row, ...patch } : row)),
+    );
+  };
+
+  const handleRemoveBatchAccountRow = (rowKey: string) => {
+    setBatchAccounts((prev) => (prev.length > 1 ? prev.filter((r) => r.key !== rowKey) : prev));
+  };
+
+  const handleCopyHandoverCredentials = async () => {
+    if (!createdHandover || createdHandover.length === 0) return;
+    const text = createdHandover
+      .map((item) => `${item.fullName} | Username: ${item.username} | Password: ${item.password}`)
+      .join('\n');
+    try {
+      await copyPlainText(text);
+      setHandoverCopied(true);
+      window.setTimeout(() => setHandoverCopied(false), 2500);
+    } catch (err) {
+      setMsg({
+        text: err instanceof Error ? err.message : 'Unable to copy credentials',
+        type: 'error',
+      });
+    }
+  };
+
+  const handleDownloadHandoverCsv = () => {
+    if (!createdHandover || createdHandover.length === 0) return;
+    downloadCsv(
+      'judge_username_credentials.csv',
+      ['Full Name', 'Username', 'Password'],
+      createdHandover.map((item) => [item.fullName, item.username, item.password]),
+    );
+  };
+
   const finalizeRoleUpdate = async (baseSuccessText: string, affectedEmail: string) => {
     await loadMembers();
     if (currentUser?.email.toLowerCase() === affectedEmail.toLowerCase()) {
@@ -204,6 +322,73 @@ export function RoleManager() {
     setBusy(true);
     setMsg(null);
     try {
+      if (allocateMode === 'username') {
+        const preparedAccounts = batchAccounts.map((acc, idx) => {
+          const cleanName = acc.fullName.trim();
+          const cleanUsername = normalizePlainUsername(acc.username);
+          if (!cleanName) {
+            throw new Error(`Account #${idx + 1}: Full Name is required.`);
+          }
+          if (!isValidPlainUsername(cleanUsername)) {
+            throw new Error(
+              `Account #${idx + 1}: Username must be 3–32 characters using letters, numbers, dots, hyphens, or underscores (no @ needed).`,
+            );
+          }
+          if (!isSimplePasswordValid(acc.password)) {
+            throw new Error(
+              `Account #${idx + 1}: Password must be at least ${SIMPLE_PASSWORD_MIN_LENGTH} characters long.`,
+            );
+          }
+          return {
+            fullName: cleanName,
+            username: cleanUsername,
+            password: acc.password,
+          };
+        });
+
+        let batchAdmin = false;
+        let batchChronicles = false;
+        const batchPairs = new Set<string>();
+        for (const row of draftRows) {
+          if (row.role === 'platform_admin') {
+            batchAdmin = true;
+          } else if (row.role === 'chronicles_team') {
+            batchChronicles = true;
+          } else {
+            const targetEventId = row.eventId || events[0]?.id;
+            if (!targetEventId) {
+              throw new Error('Select an event for event-scoped roles (Judge / Team Head).');
+            }
+            batchPairs.add(keyForPair(targetEventId, row.role));
+          }
+        }
+
+        const created = await createUsernameStaffBatch({
+          accounts: preparedAccounts,
+          isPlatformAdmin: batchAdmin,
+          isChroniclesTeam: batchChronicles,
+          assignments: setToPairs(batchPairs),
+        });
+
+        setCreatedHandover(
+          created.map((item, idx) => ({
+            fullName: item.fullName,
+            username: item.username,
+            password: preparedAccounts[idx]?.password ?? '',
+          })),
+        );
+        setHandoverCopied(false);
+        setBatchAccounts([{ key: `acc-${Date.now()}`, fullName: '', username: '', password: '' }]);
+        setDraftRows([{ key: `row-${Date.now()}`, role: 'judge', eventId: events[0]?.id ?? '' }]);
+        setAllocateOpen(false);
+        await loadMembers();
+        setMsg({
+          text: `Created ${created.length} username ${created.length === 1 ? 'account' : 'accounts'} and assigned roles.`,
+          type: 'success',
+        });
+        return;
+      }
+
       const cleanEmail = email.trim().toLowerCase();
       const existingMember = members.find(
         (m) => m.profile.email.toLowerCase() === cleanEmail,
@@ -272,6 +457,8 @@ export function RoleManager() {
     setModalAdmin(Boolean(m.profile.is_platform_admin));
     setModalChronicles(Boolean(m.profile.is_chronicles_team));
     setModalActive(Boolean(m.profile.is_active));
+    setModalNewPassword('');
+    setModalPasswordMsg(null);
     setModalPairs(
       pairsToSet(
         m.eventRoles
@@ -279,6 +466,35 @@ export function RoleManager() {
           .map((r) => ({ eventId: r.event_id, role: r.role })),
       ),
     );
+  };
+
+  const handleResetModalPassword = async () => {
+    if (!editingMember) return;
+    if (!isSimplePasswordValid(modalNewPassword)) {
+      setModalPasswordMsg({
+        text: `Password must be at least ${SIMPLE_PASSWORD_MIN_LENGTH} characters long.`,
+        type: 'error',
+      });
+      return;
+    }
+    setBusy(true);
+    setModalPasswordMsg(null);
+    try {
+      await resetStaffPassword(editingMember.profile.id, modalNewPassword);
+      const displayId = formatAccountIdentifier(editingMember.profile);
+      setModalNewPassword('');
+      setModalPasswordMsg({
+        text: `Password updated for ${displayId}. Share the new password with this member.`,
+        type: 'success',
+      });
+    } catch (err) {
+      setModalPasswordMsg({
+        text: err instanceof Error ? err.message : 'Unable to reset password',
+        type: 'error',
+      });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSaveModal = async (e: React.FormEvent) => {
@@ -296,8 +512,9 @@ export function RoleManager() {
         eventRoleSelections: setToPairs(modalPairs),
       });
       const editedEmail = editingMember.profile.email;
+      const editedLabel = formatAccountIdentifier(editingMember.profile);
       setEditingMember(null);
-      await finalizeRoleUpdate(`Updated role allocations for ${editedEmail}.`, editedEmail);
+      await finalizeRoleUpdate(`Updated role allocations for ${editedLabel}.`, editedEmail);
     } catch (err) {
       setMsg({
         text: err instanceof Error ? err.message : 'Failed updating member roles',
@@ -372,8 +589,10 @@ export function RoleManager() {
         .map((r) => `${r.events?.name ?? ''} ${r.role}`)
         .join(' ')
         .toLowerCase();
+      const identifier = formatAccountIdentifier(m.profile).toLowerCase();
       return (
         m.profile.full_name.toLowerCase().includes(q) ||
+        identifier.includes(q) ||
         m.profile.email.toLowerCase().includes(q) ||
         (m.profile.department ?? '').toLowerCase().includes(q) ||
         (m.profile.college ?? '').toLowerCase().includes(q) ||
@@ -421,37 +640,186 @@ export function RoleManager() {
             style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}
           >
             <div
+              role="tablist"
+              aria-label="Account creation method"
               style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
-                gap: '12px',
+                display: 'flex',
+                gap: '8px',
+                flexWrap: 'wrap',
               }}
             >
-              <div>
-                <label className="field-label" htmlFor="role-alloc-email">
-                  Google Email *
-                </label>
-                <input
-                  id="role-alloc-email"
-                  type="email"
-                  required
-                  className="input"
-                  placeholder="member@example.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                />
-              </div>
-              <div>
-                <label className="field-label">Full Name</label>
-                <input
-                  type="text"
-                  className="input"
-                  placeholder="Dr. Full Name"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                />
-              </div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={allocateMode === 'google'}
+                className={`plasma-filter-pill ${allocateMode === 'google' ? 'active' : ''}`}
+                onClick={() => setAllocateMode('google')}
+              >
+                Google Account (Email)
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={allocateMode === 'username'}
+                className={`plasma-filter-pill ${allocateMode === 'username' ? 'active' : ''}`}
+                onClick={() => setAllocateMode('username')}
+              >
+                Create Username Accounts
+              </button>
             </div>
+
+            {allocateMode === 'google' ? (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
+                  gap: '12px',
+                }}
+              >
+                <div>
+                  <label className="field-label" htmlFor="role-alloc-email">
+                    Google Email *
+                  </label>
+                  <input
+                    id="role-alloc-email"
+                    type="email"
+                    required
+                    className="input"
+                    placeholder="member@example.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="field-label">Full Name</label>
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="Dr. Full Name"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                  />
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                  Create one or more plain-text username &amp; password accounts without email
+                  addresses (no <code>@</code> needed; passwords require 6+ characters). All
+                  selected roles below will apply to each new account.
+                </div>
+
+                {batchAccounts.map((acc, idx) => (
+                  <div
+                    key={acc.key}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns:
+                        'repeat(auto-fit, minmax(min(100%, 170px), 1fr))',
+                      gap: '10px',
+                      alignItems: 'end',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      background: 'var(--surface-subtle)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    <div>
+                      <label className="field-label" htmlFor={`batch-name-${acc.key}`}>
+                        Full Name #{idx + 1} *
+                      </label>
+                      <input
+                        id={`batch-name-${acc.key}`}
+                        type="text"
+                        required
+                        className="input"
+                        placeholder="e.g. Dr. Judge One"
+                        value={acc.fullName}
+                        onChange={(e) =>
+                          handleUpdateBatchAccountRow(acc.key, { fullName: e.target.value })
+                        }
+                      />
+                    </div>
+
+                    <div>
+                      <label className="field-label" htmlFor={`batch-user-${acc.key}`}>
+                        Username #{idx + 1} *
+                      </label>
+                      <input
+                        id={`batch-user-${acc.key}`}
+                        type="text"
+                        required
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        className="input"
+                        placeholder="e.g. judge01"
+                        value={acc.username}
+                        onChange={(e) =>
+                          handleUpdateBatchAccountRow(acc.key, { username: e.target.value })
+                        }
+                      />
+                    </div>
+
+                    <div>
+                      <label className="field-label" htmlFor={`batch-pass-${acc.key}`}>
+                        Password #{idx + 1} *
+                      </label>
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <input
+                          id={`batch-pass-${acc.key}`}
+                          type="text"
+                          required
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          className="input"
+                          placeholder="Min 6 chars"
+                          value={acc.password}
+                          onChange={(e) =>
+                            handleUpdateBatchAccountRow(acc.key, { password: e.target.value })
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          title="Generate simple 8-character password"
+                          aria-label={`Generate Password #${idx + 1}`}
+                          onClick={() =>
+                            handleUpdateBatchAccountRow(acc.key, {
+                              password: generateReadablePassword(),
+                            })
+                          }
+                        >
+                          <RefreshCw size={13} aria-hidden="true" /> Generate
+                        </button>
+                        {batchAccounts.length > 1 && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            aria-label={`Remove Account Row ${idx + 1}`}
+                            title="Remove this account row"
+                            style={{ padding: '0', width: '36px', flexShrink: 0 }}
+                            onClick={() => handleRemoveBatchAccountRow(acc.key)}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busy}
+                    onClick={handleAddBatchAccountRow}
+                  >
+                    <Plus size={14} aria-hidden="true" /> Add Another Account
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Dynamic Role + Event Dropdown Rows with fixed column tracks (no width jump) */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -548,10 +916,85 @@ export function RoleManager() {
                 <Plus size={14} /> Add More Role
               </button>
               <button type="submit" className="btn btn-primary btn-sm" disabled={busy}>
-                <UserPlus size={14} /> Save &amp; Allocate Roles
+                <UserPlus size={14} />{' '}
+                {allocateMode === 'username'
+                  ? 'Create Accounts & Allocate Roles'
+                  : 'Save & Allocate Roles'}
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* One-time Created Username Credentials Handover Summary */}
+      {createdHandover && createdHandover.length > 0 && (
+        <div className="card" role="region" aria-label="Newly Created Credentials">
+          <div className="section-header" style={{ marginBottom: '10px' }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <KeyRound size={17} color="var(--primary)" aria-hidden="true" />
+                <h3 style={{ fontSize: '16px' }}>
+                  Newly Created Credentials ({createdHandover.length})
+                </h3>
+              </div>
+              <p style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 400 }}>
+                Copy or download these credentials now to share with your judges. Passwords cannot be
+                retrieved later after dismissing this panel.
+              </p>
+            </div>
+
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleCopyHandoverCredentials}
+              >
+                <Copy size={13} aria-hidden="true" />{' '}
+                {handoverCopied ? 'Copied!' : 'Copy All Credentials'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleDownloadHandoverCsv}
+              >
+                <Download size={13} aria-hidden="true" /> Download Credentials CSV
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setCreatedHandover(null)}
+              >
+                <X size={13} aria-hidden="true" /> Dismiss
+              </button>
+            </div>
+          </div>
+
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Full Name</th>
+                  <th>Username</th>
+                  <th>Password</th>
+                </tr>
+              </thead>
+              <tbody>
+                {createdHandover.map((item) => (
+                  <tr key={item.username}>
+                    <td>
+                      <strong>{item.fullName}</strong>
+                    </td>
+                    <td>
+                      <code>{item.username}</code>
+                    </td>
+                    <td>
+                      <code>{item.password}</code>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -652,7 +1095,7 @@ export function RoleManager() {
                 aria-label="Search staff members"
                 className="input"
                 style={{ paddingLeft: '30px' }}
-                placeholder="Search name, email, event..."
+                placeholder="Search name, username, email, event..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -684,6 +1127,8 @@ export function RoleManager() {
                 {filteredStaff.map((m) => {
                   const isSelf =
                     currentUser?.email.toLowerCase() === m.profile.email.toLowerCase();
+                  const displayIdentifier = formatAccountIdentifier(m.profile);
+                  const isUsernameAcct = isUsernameCredentialProfile(m.profile);
                   return (
                     <tr key={m.profile.id}>
                       <td>
@@ -694,6 +1139,21 @@ export function RoleManager() {
                           <div className="member-meta">
                             <div className="member-name-row">
                               <span>{m.profile.full_name}</span>
+                              {isUsernameAcct && (
+                                <span
+                                  style={{
+                                    fontSize: '10.5px',
+                                    padding: '1px 6px',
+                                    borderRadius: '4px',
+                                    background: 'var(--surface-subtle)',
+                                    border: '1px solid var(--border)',
+                                    color: 'var(--text-muted)',
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  Username Login
+                                </span>
+                              )}
                               {isSelf && (
                                 <span
                                   style={{
@@ -709,7 +1169,7 @@ export function RoleManager() {
                                 </span>
                               )}
                             </div>
-                            <div className="member-email">{m.profile.email}</div>
+                            <div className="member-email">{displayIdentifier}</div>
                           </div>
                         </div>
                       </td>
@@ -749,12 +1209,12 @@ export function RoleManager() {
                                 <button
                                   type="button"
                                   className="rbac-chip-revoke"
-                                  aria-label={`Revoke ${er.role} on ${er.events?.name ?? er.event_id} for ${m.profile.email}`}
+                                  aria-label={`Revoke ${er.role} on ${er.events?.name ?? er.event_id} for ${displayIdentifier}`}
                                   disabled={busy}
                                   onClick={() =>
                                     setRevokeTarget({
                                       roleId: er.id,
-                                      memberEmail: m.profile.email,
+                                      memberEmail: displayIdentifier,
                                       roleLabel: `${er.events?.name ?? er.event_id}: ${roleTitle}`,
                                     })
                                   }
@@ -778,7 +1238,7 @@ export function RoleManager() {
                         <button
                           type="button"
                           className="btn btn-sm"
-                          aria-label={`Manage roles for ${m.profile.email}`}
+                          aria-label={`Manage roles for ${displayIdentifier}`}
                           onClick={() => openEditModal(m)}
                         >
                           <SlidersHorizontal size={13} aria-hidden="true" />
@@ -835,7 +1295,9 @@ export function RoleManager() {
                     Allocate roles for {editingMember.profile.full_name}
                   </h3>
                   <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                    {editingMember.profile.email}
+                    {isUsernameCredentialProfile(editingMember.profile)
+                      ? `Username: ${formatAccountIdentifier(editingMember.profile)}`
+                      : editingMember.profile.email}
                   </div>
                 </div>
                 <button
@@ -968,6 +1430,68 @@ export function RoleManager() {
                     </table>
                   </div>
                 </div>
+
+                {isUsernameCredentialProfile(editingMember.profile) && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                      padding: '12px',
+                      borderRadius: '8px',
+                      background: 'var(--surface-subtle)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <KeyRound size={14} color="var(--primary)" aria-hidden="true" />
+                      <strong style={{ fontSize: '13px' }}>Reset Password</strong>
+                    </div>
+                    <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: 0 }}>
+                      Update the password for{' '}
+                      <code>{formatAccountIdentifier(editingMember.profile)}</code> (minimum 6
+                      characters).
+                    </p>
+                    {modalPasswordMsg && (
+                      <div
+                        className={`alert ${modalPasswordMsg.type}`}
+                        role={modalPasswordMsg.type === 'error' ? 'alert' : 'status'}
+                        style={{ marginBottom: 0, padding: '8px 10px', fontSize: '12.5px' }}
+                      >
+                        {modalPasswordMsg.text}
+                      </div>
+                    )}
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <input
+                        type="text"
+                        aria-label="Set New Password"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        className="input"
+                        style={{ flex: '1 1 180px' }}
+                        placeholder="Enter new password (min 6 chars)"
+                        value={modalNewPassword}
+                        onChange={(e) => setModalNewPassword(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={busy}
+                        onClick={() => setModalNewPassword(generateReadablePassword())}
+                      >
+                        <RefreshCw size={13} aria-hidden="true" /> Generate
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={busy}
+                        onClick={handleResetModalPassword}
+                      >
+                        Reset Password
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
                   <button

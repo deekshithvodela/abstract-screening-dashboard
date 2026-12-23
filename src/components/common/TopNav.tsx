@@ -15,6 +15,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { useEventContext } from '../../hooks/useEventContext';
 import { useTheme } from '../../hooks/useTheme';
 import { EventRecord } from '../../types/domain';
+import { formatAccountIdentifier } from '../../utils/usernameAuth';
 
 export function TopNav() {
   const { profile, eventRoles, registrations, signOut } = useAuth();
@@ -119,7 +120,7 @@ export function TopNav() {
               <div className="top-nav-user-meta">
                 <div className="top-nav-user-name">{profile?.full_name}</div>
                 <div className="top-nav-user-sub">
-                  {isAdmin ? 'Administrator' : profile?.email}
+                  {isAdmin ? 'Administrator' : formatAccountIdentifier(profile)}
                 </div>
               </div>
             </div>

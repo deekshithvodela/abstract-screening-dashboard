@@ -11,6 +11,7 @@ import {
 } from '../../services/evaluationService';
 import { RubricVersion, TeamHeadSubmissionItem } from '../../types/domain';
 import { downloadCsv } from '../../utils/exportCsv';
+import { formatAccountIdentifier } from '../../utils/usernameAuth';
 import { StatusBadge } from '../common/StatusBadge';
 
 export function ViewScoresTable() {
@@ -82,7 +83,7 @@ export function ViewScoresTable() {
           map.set(ev.judge_profile_id, {
             id: ev.judge_profile_id,
             name: ev.judge_name,
-            email: ev.judge_email,
+            email: formatAccountIdentifier({ email: ev.judge_email }),
           });
         }
       }

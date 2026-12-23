@@ -27,6 +27,7 @@ import {
 } from '../../services/rankingService';
 import { RankingJudgeStat, RankingRow } from '../../types/domain';
 import { downloadCsv } from '../../utils/exportCsv';
+import { formatAccountIdentifier } from '../../utils/usernameAuth';
 import { ConfirmModal } from '../common/ConfirmModal';
 
 type RankingRowFilter = 'all' | 'finalists' | 'published' | 'draft';
@@ -646,7 +647,7 @@ export function RankingDashboard() {
                         <td>
                           <div style={{ fontWeight: 600 }}>{st.judge_name}</div>
                           <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                            {st.judge_email}
+                            {formatAccountIdentifier({ email: st.judge_email })}
                           </div>
                         </td>
                         <td>

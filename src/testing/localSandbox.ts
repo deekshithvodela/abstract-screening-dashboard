@@ -29,6 +29,14 @@ import {
 } from '../types/domain';
 import { ParsedDelegateRow } from '../utils/importParser';
 import { computeWeightedTotal, CriterionDraftValue } from '../utils/scoring';
+import {
+  isSimplePasswordValid,
+  isSyntheticCredentialEmail,
+  isValidPlainUsername,
+  normalizePlainUsername,
+  SIMPLE_PASSWORD_MIN_LENGTH,
+  toSyntheticCredentialEmail,
+} from '../utils/usernameAuth';
 
 export type LocalPersonaKey =
   | 'admin'
@@ -54,6 +62,7 @@ export function getLocalTestPersona(): LocalPersonaKey {
 
 export function setLocalTestPersona(persona: LocalPersonaKey): void {
   sessionStorage.setItem(PERSONA_STORAGE_KEY, persona);
+  sessionStorage.removeItem('local_test_username_profile_id');
 }
 
 // Inline SVG data URI image for Kakatiya Chronicles local preview testing (no network needed)
@@ -137,6 +146,7 @@ interface SandboxState {
   }>;
   storageOverview: StorageOverviewResponse;
   externalSources: ExternalDelegateSource[];
+  usernamePasswords: Record<string, string>;
 }
 
 function createInitialState(
@@ -1277,6 +1287,7 @@ function createInitialState(
     rankingExclusions: [],
     storageOverview,
     externalSources,
+    usernamePasswords: {},
   };
 }
 
@@ -1287,6 +1298,14 @@ export function resetLocalSandbox(): void {
 }
 
 function getCurrentProfile(): Profile | null {
+  const usernameProfileId =
+    typeof sessionStorage !== 'undefined'
+      ? sessionStorage.getItem('local_test_username_profile_id')
+      : null;
+  if (usernameProfileId) {
+    const matched = state.profiles.find((p) => p.id === usernameProfileId);
+    if (matched) return matched;
+  }
   const persona = getLocalTestPersona();
   if (persona === 'unauthorised') return null;
   if (persona === 'admin') return state.profiles[0];
@@ -1336,6 +1355,9 @@ export const localSandbox = {
       );
     }
     const profile = getCurrentProfile()!;
+    if (!profile.is_active) {
+      throw new Error('Account is deactivated. Contact an administrator.');
+    }
     const activeRoles = state.roles.filter((r) => r.profile_id === profile.id && r.is_active);
     const activeRegistrations = state.registrations.filter(
       (r) => r.profile_id === profile.id && r.status === 'active',
@@ -1595,6 +1617,144 @@ export const localSandbox = {
             is_finalist: reg.is_finalist,
           })),
       }));
+  },
+
+  authenticateUsernameAccount(username: string, password: string): string {
+    const cleanUsername = normalizePlainUsername(username);
+    const prof = state.profiles.find(
+      (p) =>
+        (p.username && normalizePlainUsername(p.username) === cleanUsername) ||
+        p.email.toLowerCase() === toSyntheticCredentialEmail(cleanUsername),
+    );
+    if (!prof) {
+      throw new Error('Invalid username or password.');
+    }
+    const expectedPassword = state.usernamePasswords[prof.id];
+    if (!expectedPassword || expectedPassword !== password) {
+      throw new Error('Invalid username or password.');
+    }
+    if (!prof.is_active) {
+      throw new Error('Account is deactivated. Contact an administrator.');
+    }
+    return prof.id;
+  },
+
+  createUsernameStaffBatch(params: {
+    accounts: Array<{ fullName: string; username: string; password: string }>;
+    isPlatformAdmin: boolean;
+    isChroniclesTeam: boolean;
+    assignments: Array<{ eventId: string; role: EventRoleType }>;
+  }): Array<{ profileId: string; fullName: string; username: string; email: string }> {
+    requireSandboxAdmin();
+    if (!params.accounts.length) {
+      throw new Error('Add at least one account row before creating credentials.');
+    }
+    if (
+      !params.isPlatformAdmin &&
+      !params.isChroniclesTeam &&
+      params.assignments.length === 0
+    ) {
+      throw new Error('Select at least one role or event assignment for these accounts.');
+    }
+
+    const seen = new Set<string>();
+    const prepared = params.accounts.map((acc, idx) => {
+      const fullName = acc.fullName.trim();
+      const username = normalizePlainUsername(acc.username);
+      const password = acc.password ?? '';
+      if (!fullName) throw new Error(`Row ${idx + 1}: Full name is required.`);
+      if (!isValidPlainUsername(username)) {
+        throw new Error(
+          `Row ${idx + 1}: Username "${username || acc.username}" must be 3–32 characters using letters, numbers, dots, hyphens, or underscores.`,
+        );
+      }
+      if (!isSimplePasswordValid(password)) {
+        throw new Error(
+          `Row ${idx + 1}: Password must be at least ${SIMPLE_PASSWORD_MIN_LENGTH} characters long.`,
+        );
+      }
+      if (seen.has(username)) {
+        throw new Error(`Duplicate username in batch: "${username}".`);
+      }
+      seen.add(username);
+      const syntheticEmail = toSyntheticCredentialEmail(username);
+      const conflict = state.profiles.some(
+        (p) =>
+          (p.username && normalizePlainUsername(p.username) === username) ||
+          p.email.toLowerCase() === syntheticEmail,
+      );
+      if (conflict) {
+        throw new Error(`These usernames already exist: ${username}.`);
+      }
+      return { fullName, username, syntheticEmail, password };
+    });
+
+    const created: Array<{ profileId: string; fullName: string; username: string; email: string }> =
+      [];
+
+    for (const acc of prepared) {
+      const profileId = `prof-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const prof: Profile = {
+        id: profileId,
+        auth_user_id: `auth-${profileId}`,
+        email: acc.syntheticEmail,
+        username: acc.username,
+        auth_type: 'username',
+        full_name: acc.fullName,
+        phone: null,
+        college: null,
+        department: null,
+        is_platform_admin: params.isPlatformAdmin,
+        is_chronicles_team: params.isChroniclesTeam,
+        is_active: true,
+        last_login_at: null,
+        created_at: new Date().toISOString(),
+      };
+      state.profiles.push(prof);
+      state.usernamePasswords[profileId] = acc.password;
+
+      const seenPairs = new Set<string>();
+      for (const sel of params.assignments) {
+        const key = `${sel.eventId}:${sel.role}`;
+        if (seenPairs.has(key)) continue;
+        seenPairs.add(key);
+        state.roles.push({
+          id: `role-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          event_id: sel.eventId,
+          profile_id: profileId,
+          role: sel.role,
+          is_active: true,
+          events: state.events.find((e) => e.id === sel.eventId),
+          profiles: prof,
+        });
+      }
+
+      created.push({
+        profileId,
+        fullName: acc.fullName,
+        username: acc.username,
+        email: acc.syntheticEmail,
+      });
+    }
+
+    return created;
+  },
+
+  resetStaffPassword(profileId: string, newPassword: string) {
+    requireSandboxAdmin();
+    if (!isSimplePasswordValid(newPassword)) {
+      throw new Error(
+        `Password must be at least ${SIMPLE_PASSWORD_MIN_LENGTH} characters long.`,
+      );
+    }
+    const prof = state.profiles.find((p) => p.id === profileId);
+    if (!prof) throw new Error('Staff account not found.');
+    const isUsernameAccount =
+      prof.auth_type === 'username' || isSyntheticCredentialEmail(prof.email);
+    if (!isUsernameAccount) {
+      throw new Error('Only username-credential accounts support password resets.');
+    }
+    state.usernamePasswords[prof.id] = newPassword;
   },
 
   saveMemberRoleAllocations(params: {
