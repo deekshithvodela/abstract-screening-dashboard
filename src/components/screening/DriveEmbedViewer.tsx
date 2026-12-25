@@ -1,11 +1,12 @@
 import { PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ExternalLink, Maximize2, Minimize2 } from 'lucide-react';
+import { ExternalLink, Maximize2, Minimize2, RefreshCw } from 'lucide-react';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { buildDriveOpenUrl, buildDrivePreviewUrl } from '../../utils/driveUrl';
 import {
   type CachedNativeMedia,
   getCachedScreeningMedia,
+  invalidateScreeningMedia,
   loadScreeningMedia,
   pinScreeningMediaKey,
 } from '../../utils/screeningMediaCache';
@@ -16,6 +17,7 @@ interface DriveEmbedViewerProps {
   title: string;
   isVideo?: boolean;
   hideExternalLink?: boolean;
+  allowForceRefresh?: boolean;
   screeningMediaContext?: {
     submissionId: string;
     slotKey?: string;
@@ -38,6 +40,7 @@ export function DriveEmbedViewer({
   title,
   isVideo = false,
   hideExternalLink = false,
+  allowForceRefresh = false,
   screeningMediaContext = null,
 }: DriveEmbedViewerProps) {
   const mediaSubmissionId = screeningMediaContext?.submissionId ?? null;
@@ -50,6 +53,9 @@ export function DriveEmbedViewer({
 
   const [fullscreen, setFullscreen] = useState(false);
   const [iframeLoaded, setIframeLoaded] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const forceNextRefreshRef = useRef(false);
   const [nativeStatus, setNativeStatus] = useState<'idle' | 'loading' | 'ready' | 'fallback'>(() =>
     mediaSubmissionId && !isVideo && fileId
       ? initialCachedMedia
@@ -109,14 +115,22 @@ export function DriveEmbedViewer({
 
   useEffect(() => {
     if (!mediaSubmissionId || isVideo || !fileId) {
+      forceNextRefreshRef.current = false;
+      setRefreshing(false);
       setNativeStatus('fallback');
       setNativePayload(null);
       return;
     }
 
+    const shouldForce = forceNextRefreshRef.current;
+    forceNextRefreshRef.current = false;
+
     const unpin = pinScreeningMediaKey(mediaSubmissionId, mediaSlotKey);
-    const cached = getCachedScreeningMedia(mediaSubmissionId, mediaSlotKey);
+    const cached = !shouldForce
+      ? getCachedScreeningMedia(mediaSubmissionId, mediaSlotKey)
+      : null;
     if (cached) {
+      setRefreshing(false);
       setNativePayload(cached);
       setNativeStatus('ready');
       return () => {
@@ -128,8 +142,11 @@ export function DriveEmbedViewer({
     setNativeStatus('loading');
     setNativePayload(null);
 
-    loadScreeningMedia(mediaSubmissionId, mediaSlotKey, title).then((loaded) => {
+    loadScreeningMedia(mediaSubmissionId, mediaSlotKey, title, {
+      forceRefresh: shouldForce,
+    }).then((loaded) => {
       if (cancelled) return;
+      setRefreshing(false);
       if (loaded) {
         setNativePayload(loaded);
         setNativeStatus('ready');
@@ -143,7 +160,20 @@ export function DriveEmbedViewer({
       cancelled = true;
       unpin();
     };
-  }, [mediaSubmissionId, mediaSlotKey, isVideo, fileId, title]);
+  }, [mediaSubmissionId, mediaSlotKey, isVideo, fileId, title, refreshNonce]);
+
+  const handleForceRefresh = useCallback(() => {
+    if (!mediaSubmissionId || refreshing) return;
+    invalidateScreeningMedia(mediaSubmissionId, mediaSlotKey);
+    if (isVideo || !fileId) {
+      setIframeLoaded(false);
+      setRefreshNonce((n) => n + 1);
+      return;
+    }
+    forceNextRefreshRef.current = true;
+    setRefreshing(true);
+    setRefreshNonce((n) => n + 1);
+  }, [mediaSubmissionId, mediaSlotKey, refreshing, isVideo, fileId]);
 
   useEffect(() => {
     if (!fullscreen) return;
@@ -343,6 +373,19 @@ export function DriveEmbedViewer({
     >
       <div className="preview-frame-toolbar">
         <div className="preview-frame-toolbar-actions">
+          {allowForceRefresh && mediaSubmissionId && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={handleForceRefresh}
+              disabled={refreshing}
+              aria-label="Refresh from Drive"
+              title="Sync latest changes from Google Drive"
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              {refreshing ? 'Refreshing…' : 'Refresh'}
+            </button>
+          )}
           {resolvedOpen && (
             <a
               href={resolvedOpen}
@@ -445,6 +488,7 @@ export function DriveEmbedViewer({
           )}
           {resolvedPreview && (
             <iframe
+              key={refreshNonce}
               src={resolvedPreview}
               title={title}
               allow="autoplay; fullscreen"

@@ -190,6 +190,7 @@ export async function fetchChroniclesAssetBlob(
 export async function fetchScreeningFileMedia(
   submissionId: string,
   slotKey = 'primary',
+  options?: { forceRefresh?: boolean },
 ): Promise<{
   bytes: Uint8Array;
   contentType: string;
@@ -206,6 +207,7 @@ export async function fetchScreeningFileMedia(
     action: 'fetch_screening_file',
     submission_id: submissionId,
     slot_key: slotKey,
+    ...(options?.forceRefresh ? { force_refresh: true } : {}),
   });
 }
 

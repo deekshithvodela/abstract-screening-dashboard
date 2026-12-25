@@ -909,6 +909,7 @@ export function ScreeningWorkspace() {
                       }
                       isVideo={isVideoFilename(activeExtra.original_filename)}
                       hideExternalLink={viewMode === 'judge'}
+                      allowForceRefresh={isAdmin && viewMode === 'team_head'}
                       screeningMediaContext={{
                         submissionId: currentItem.submission_id,
                         slotKey: activeExtra.slot_key,
@@ -935,6 +936,7 @@ export function ScreeningWorkspace() {
                       }
                       isVideo={isVideoSubmissionType(currentItem.submission_type)}
                       hideExternalLink={viewMode === 'judge'}
+                      allowForceRefresh={isAdmin && viewMode === 'team_head'}
                       screeningMediaContext={{
                         submissionId: currentItem.submission_id,
                         slotKey: 'primary',

@@ -64,6 +64,19 @@ export function getCachedScreeningMedia(
   return existing;
 }
 
+export function invalidateScreeningMedia(
+  submissionId: string,
+  slotKey = 'primary',
+): void {
+  const key = makeCacheKey(submissionId, slotKey);
+  inFlightLoads.delete(key);
+  const existing = mediaCache.get(key);
+  if (existing) {
+    mediaCache.delete(key);
+    revokeEntryUrls(existing);
+  }
+}
+
 export function clearScreeningMediaCache(): void {
   inFlightLoads.clear();
   for (const [, entry] of mediaCache.entries()) {
@@ -76,17 +89,24 @@ export async function loadScreeningMedia(
   submissionId: string,
   slotKey = 'primary',
   title = 'Submission',
+  options?: { forceRefresh?: boolean },
 ): Promise<CachedNativeMedia | null> {
   const key = makeCacheKey(submissionId, slotKey);
-  const hit = getCachedScreeningMedia(submissionId, slotKey);
-  if (hit) return hit;
+  if (options?.forceRefresh) {
+    invalidateScreeningMedia(submissionId, slotKey);
+  } else {
+    const hit = getCachedScreeningMedia(submissionId, slotKey);
+    if (hit) return hit;
 
-  const existingPromise = inFlightLoads.get(key);
-  if (existingPromise) return await existingPromise;
+    const existingPromise = inFlightLoads.get(key);
+    if (existingPromise) return await existingPromise;
+  }
 
   const task = (async (): Promise<CachedNativeMedia | null> => {
     try {
-      const res = await fetchScreeningFileMedia(submissionId, slotKey);
+      const res = await fetchScreeningFileMedia(submissionId, slotKey, {
+        forceRefresh: options?.forceRefresh,
+      });
       let decoded: CachedNativeMedia | null = null;
 
       if (res.sandboxImages && res.sandboxImages.length > 0) {

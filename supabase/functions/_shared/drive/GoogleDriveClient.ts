@@ -386,6 +386,25 @@ export class GoogleDriveClient {
     return new Uint8Array(await resp.arrayBuffer());
   }
 
+  async exportFileBytes(
+    fileId: string,
+    targetMimeType: string,
+    options: { accessToken?: string; fetchFn?: typeof fetch } = {},
+  ): Promise<Uint8Array> {
+    const safeId = assertSafeDriveId(fileId, 'file ID');
+    const token = options.accessToken ?? (await this.getAccessToken());
+    const fetchFn = options.fetchFn ?? fetch;
+    const exportMime = encodeURIComponent(targetMimeType);
+    const resp = await fetchFn(
+      `https://www.googleapis.com/drive/v3/files/${safeId}/export?mimeType=${exportMime}&supportsAllDrives=true`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!resp.ok) {
+      throw new Error(`Drive export failed (${resp.status}): ${await resp.text()}`);
+    }
+    return new Uint8Array(await resp.arrayBuffer());
+  }
+
   async exportOfficeFileToPdfBytes(
     parentFolderId: string,
     tempName: string,
@@ -411,16 +430,7 @@ export class GoogleDriveClient {
     );
 
     try {
-      const token = await this.getAccessToken();
-      const exportMime = encodeURIComponent('application/pdf');
-      const exportResp = await fetch(
-        `https://www.googleapis.com/drive/v3/files/${imported.id}/export?mimeType=${exportMime}`,
-        { headers: { Authorization: `Bearer ${token}` } },
-      );
-      if (!exportResp.ok) {
-        throw new Error(`Drive PDF export failed (${exportResp.status}): ${await exportResp.text()}`);
-      }
-      return new Uint8Array(await exportResp.arrayBuffer());
+      return await this.exportFileBytes(imported.id, 'application/pdf');
     } finally {
       await this.deleteFile(imported.id).catch(() => undefined);
     }
@@ -525,11 +535,12 @@ export class GoogleDriveClient {
     size: number;
     parents: string[];
     trashed: boolean;
+    modifiedTime?: string | null;
   }> {
     const safeId = assertSafeDriveId(fileId, 'file ID');
     const token = await this.getAccessToken();
     const resp = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${safeId}?fields=id,name,mimeType,size,parents,trashed&supportsAllDrives=true`,
+      `https://www.googleapis.com/drive/v3/files/${safeId}?fields=id,name,mimeType,size,parents,trashed,modifiedTime&supportsAllDrives=true`,
       { headers: { Authorization: `Bearer ${token}` } },
     );
 
@@ -546,6 +557,7 @@ export class GoogleDriveClient {
       size: Number(json.size ?? 0),
       parents: Array.isArray(json.parents) ? json.parents.map(String) : [],
       trashed: Boolean(json.trashed),
+      ...(json.modifiedTime ? { modifiedTime: String(json.modifiedTime) } : {}),
     };
   }
 
@@ -553,12 +565,20 @@ export class GoogleDriveClient {
   async findFileMetadata(
     fileId: string,
     options: { accessToken?: string; fetchFn?: typeof fetch } = {},
-  ): Promise<{ id: string; name: string; mimeType: string; size: number; parents: string[]; trashed: boolean } | null> {
+  ): Promise<{
+    id: string;
+    name: string;
+    mimeType: string;
+    size: number;
+    parents: string[];
+    trashed: boolean;
+    modifiedTime?: string | null;
+  } | null> {
     const safeId = assertSafeDriveId(fileId, 'file ID');
     const token = options.accessToken ?? (await this.getAccessToken());
     const fetchFn = options.fetchFn ?? fetch;
     const resp = await fetchFn(
-      `https://www.googleapis.com/drive/v3/files/${safeId}?fields=id,name,mimeType,size,parents,trashed&supportsAllDrives=true`,
+      `https://www.googleapis.com/drive/v3/files/${safeId}?fields=id,name,mimeType,size,parents,trashed,modifiedTime&supportsAllDrives=true`,
       { headers: { Authorization: `Bearer ${token}` } },
     );
     if (resp.status === 404) return null;
@@ -574,6 +594,7 @@ export class GoogleDriveClient {
       size: Number(json.size ?? 0),
       parents: Array.isArray(json.parents) ? json.parents.map(String) : [],
       trashed: Boolean(json.trashed),
+      ...(json.modifiedTime ? { modifiedTime: String(json.modifiedTime) } : {}),
     };
   }
 

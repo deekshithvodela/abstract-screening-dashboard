@@ -5,6 +5,8 @@ import { extractDocxStructuredContent } from '../_shared/docxExtractor.ts';
 import { GoogleDriveClient } from '../_shared/drive/GoogleDriveClient.ts';
 import { isSensitiveComplianceSlot, resolveServerExtraUploadSlots } from '../_shared/extraSlotConfig.ts';
 import {
+  GOOGLE_WORKSPACE_DOC_MIMES,
+  isDriveCacheStale,
   PREVIEW_CACHE_BUCKET,
   warmSubmissionFilePreviewCache,
 } from '../_shared/previewCache.ts';
@@ -47,6 +49,7 @@ interface SubmissionFileWithContext {
   structured_status: string;
   structured_content: unknown;
   extraction_version?: number;
+  preview_drive_modified_at?: string | null;
   submissions: {
     id: string;
     event_id: string;
@@ -68,9 +71,29 @@ async function extractSingleFileRecord(
   fileRow: SubmissionFileWithContext,
   force: boolean,
 ): Promise<{ alreadyReady?: boolean; structured_content?: unknown }> {
+  const event = fileRow.submissions.events;
+  const node = fileRow.storage_nodes;
+  const provider = createProviderForNode(node);
+
+  const keyUpper = node.node_key.toUpperCase();
+  const refreshToken = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_REFRESH_TOKEN`);
+  if (!refreshToken) throw new Error(`Missing Drive refresh token for ${node.node_key}`);
+
+  const trimmedFileId = String(fileRow.object_path_or_file_id ?? '').trim();
+  if (!DRIVE_OBJECT_ID_REGEX.test(trimmedFileId)) {
+    throw new HttpError('Invalid stored Drive file identifier', 400, 'INVALID_FILE_ID');
+  }
+
+  const driveClient = new GoogleDriveClient(refreshToken);
+  const liveMeta = await driveClient.findFileMetadata(trimmedFileId).catch(() => null);
+  const driveModifiedChanged = isDriveCacheStale(
+    fileRow.preview_drive_modified_at,
+    liveMeta?.modifiedTime,
+  );
   const currentVersion = Number(fileRow.extraction_version ?? 1);
   if (
     !force &&
+    !driveModifiedChanged &&
     fileRow.structured_status === 'ready' &&
     fileRow.structured_content &&
     currentVersion >= CURRENT_EXTRACTION_VERSION
@@ -79,7 +102,9 @@ async function extractSingleFileRecord(
   }
 
   const lowerName = fileRow.original_filename.toLowerCase().trim();
-  if (!lowerName.endsWith('.doc') && !lowerName.endsWith('.docx')) {
+  const driveMime = String(liveMeta?.mimeType ?? '').toLowerCase();
+  const isGoogleDoc = driveMime === 'application/vnd.google-apps.document';
+  if (!lowerName.endsWith('.doc') && !lowerName.endsWith('.docx') && !isGoogleDoc) {
     await adminClient
       .from('submission_files')
       .update({
@@ -90,30 +115,25 @@ async function extractSingleFileRecord(
     return { alreadyReady: true, structured_content: [] };
   }
 
-  const event = fileRow.submissions.events;
-  const node = fileRow.storage_nodes;
-  const provider = createProviderForNode(node);
-
-  const keyUpper = node.node_key.toUpperCase();
-  const refreshToken = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_REFRESH_TOKEN`);
-  if (!refreshToken) throw new Error(`Missing Drive refresh token for ${node.node_key}`);
-
-  if (!DRIVE_OBJECT_ID_REGEX.test(String(fileRow.object_path_or_file_id ?? '').trim())) {
-    throw new HttpError('Invalid stored Drive file identifier', 400, 'INVALID_FILE_ID');
+  let docxBytes: Uint8Array;
+  if (isGoogleDoc) {
+    docxBytes = await driveClient.exportFileBytes(
+      trimmedFileId,
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    );
+  } else {
+    const accessToken = await driveClient.getAccessToken();
+    const dlResp = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${trimmedFileId}?alt=media`,
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+    );
+    if (!dlResp.ok) {
+      throw new Error(`Failed downloading original document (${dlResp.status})`);
+    }
+    docxBytes = new Uint8Array(await dlResp.arrayBuffer());
   }
 
-  const driveClient = new GoogleDriveClient(refreshToken);
-  const accessToken = await driveClient.getAccessToken();
-  const dlResp = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${fileRow.object_path_or_file_id.trim()}?alt=media`,
-    { headers: { Authorization: `Bearer ${accessToken}` } },
-  );
-  if (!dlResp.ok) {
-    throw new Error(`Failed downloading original document (${dlResp.status})`);
-  }
-  let docxBytes = new Uint8Array(await dlResp.arrayBuffer());
-
-  if (fileRow.original_filename.toLowerCase().endsWith('.doc')) {
+  if (lowerName.endsWith('.doc') && !isGoogleDoc) {
     if (!provider.convertLegacyDocToDocx) {
       throw new Error('Legacy .doc conversion unsupported on this storage provider');
     }
@@ -195,6 +215,7 @@ async function extractSingleFileRecord(
       structured_status: 'ready',
       structured_error: null,
       extraction_version: CURRENT_EXTRACTION_VERSION,
+      ...(liveMeta?.modifiedTime ? { preview_drive_modified_at: liveMeta.modifiedTime } : {}),
     })
     .eq('id', fileRow.id);
 
@@ -208,19 +229,37 @@ async function streamSubmissionFileBinary(params: {
   driveFileId: string;
   originalFilename: string;
   tempBaseName: string;
+  knownDriveMimeType?: string | null;
 }): Promise<Response> {
-  const { req, driveClient, node, driveFileId, originalFilename, tempBaseName } = params;
+  const { req, driveClient, node, driveFileId, originalFilename, tempBaseName, knownDriveMimeType } =
+    params;
   const trimmedId = String(driveFileId ?? '').trim();
   if (!DRIVE_OBJECT_ID_REGEX.test(trimmedId)) {
     throw new HttpError('Invalid stored Drive file identifier', 400, 'INVALID_FILE_ID');
   }
 
-  const rawBytes = await driveClient.downloadFileBytes(trimmedId);
-  const ext = getFileExtensionLower(originalFilename);
   const baseHeaders = {
     ...getCorsHeaders(req),
-    'Cache-Control': 'private, max-age=300',
+    'Cache-Control': 'private, no-cache, must-revalidate',
   };
+
+  const resolvedDriveMime = String(
+    knownDriveMimeType ?? (await driveClient.findFileMetadata(trimmedId).catch(() => null))?.mimeType ?? '',
+  ).toLowerCase();
+
+  if (GOOGLE_WORKSPACE_DOC_MIMES.has(resolvedDriveMime)) {
+    const pdfBytes = await driveClient.exportFileBytes(trimmedId, 'application/pdf');
+    return new Response(new Uint8Array(pdfBytes), {
+      status: 200,
+      headers: {
+        ...baseHeaders,
+        'Content-Type': 'application/pdf',
+      },
+    });
+  }
+
+  const rawBytes = await driveClient.downloadFileBytes(trimmedId);
+  const ext = getFileExtensionLower(originalFilename);
 
   if (ext === '.pdf') {
     return new Response(new Uint8Array(rawBytes), {
@@ -296,6 +335,7 @@ Deno.serve(async (req) => {
       asset_file_id?: string;
       slot_key?: string;
       force?: boolean;
+      force_refresh?: boolean;
     };
     const action = body.action ?? 'extract';
     const submissionId = (body.submission_id ?? '').trim();
@@ -303,6 +343,7 @@ Deno.serve(async (req) => {
     const assetFileId = (body.asset_file_id ?? '').trim();
     const slotKey = (body.slot_key ?? 'primary').trim() || 'primary';
     const force = Boolean(body.force);
+    const forceRefresh = Boolean(body.force_refresh);
 
     if (
       action !== 'fetch_screening_file' &&
@@ -395,6 +436,13 @@ Deno.serve(async (req) => {
       if (!submissionId) {
         throw new HttpError('submission_id is required', 400, 'INVALID_INPUT');
       }
+      if (forceRefresh && !profile.is_platform_admin) {
+        throw new HttpError(
+          'Forbidden: Only administrators can force refresh files from Drive.',
+          403,
+          'FORBIDDEN',
+        );
+      }
 
       const buildFileQuery = () =>
         adminClient
@@ -436,6 +484,7 @@ Deno.serve(async (req) => {
         slot_heading?: string | null;
         preview_cache_path?: string | null;
         preview_cache_mime?: string | null;
+        preview_drive_modified_at?: string | null;
         submissions: SubmissionFileWithContext['submissions'] & {
           external_source?: string | null;
           events: Record<string, unknown> & SubmissionFileWithContext['submissions']['events'];
@@ -517,8 +566,21 @@ Deno.serve(async (req) => {
         }
       }
 
-      // Fast path: serve pre-converted & cached preview directly from Supabase Storage
-      if (rec.preview_cache_path) {
+      const node = rec.storage_nodes;
+      const keyUpper = node.node_key.toUpperCase();
+      const refreshToken = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_REFRESH_TOKEN`);
+      if (!refreshToken) {
+        throw new Error(`Missing Drive refresh token for ${node.node_key}`);
+      }
+      const driveClient = new GoogleDriveClient(refreshToken);
+      const liveMeta = await driveClient
+        .findFileMetadata(rec.object_path_or_file_id.trim())
+        .catch(() => null);
+      const cacheStale =
+        forceRefresh || isDriveCacheStale(rec.preview_drive_modified_at, liveMeta?.modifiedTime);
+
+      // Serve cached preview from Supabase Storage only when Google Drive modifiedTime still matches
+      if (!cacheStale && rec.preview_cache_path) {
         const { data: cachedBlob, error: cacheDlErr } = await adminClient.storage
           .from(PREVIEW_CACHE_BUCKET)
           .download(rec.preview_cache_path);
@@ -529,13 +591,12 @@ Deno.serve(async (req) => {
             headers: {
               ...getCorsHeaders(req),
               'Content-Type': rec.preview_cache_mime || 'application/pdf',
-              'Cache-Control': 'private, max-age=600',
+              'Cache-Control': 'private, no-cache, must-revalidate',
             },
           });
         }
       }
 
-      const node = rec.storage_nodes;
       const warmRes = await warmSubmissionFilePreviewCache({
         adminClient,
         submissionId: rec.submission_id,
@@ -546,7 +607,17 @@ Deno.serve(async (req) => {
         driveFileId: rec.object_path_or_file_id,
         originalFilename: rec.original_filename,
         storageNode: node,
+        knownModifiedTime: liveMeta?.modifiedTime ?? null,
+        knownDriveMimeType: liveMeta?.mimeType ?? null,
       });
+
+      if (cacheStale && rec.file_slot === 'primary' && rec.structured_status === 'ready') {
+        await adminClient
+          .from('submission_files')
+          .update({ structured_status: 'pending' })
+          .eq('id', rec.id)
+          .catch(() => undefined);
+      }
 
       if (warmRes.bytes && warmRes.cacheMime) {
         return new Response(new Uint8Array(warmRes.bytes), {
@@ -554,17 +625,10 @@ Deno.serve(async (req) => {
           headers: {
             ...getCorsHeaders(req),
             'Content-Type': warmRes.cacheMime,
-            'Cache-Control': 'private, max-age=600',
+            'Cache-Control': 'private, no-cache, must-revalidate',
           },
         });
       }
-
-      const keyUpper = node.node_key.toUpperCase();
-      const refreshToken = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_REFRESH_TOKEN`);
-      if (!refreshToken) {
-        throw new Error(`Missing Drive refresh token for ${node.node_key}`);
-      }
-      const driveClient = new GoogleDriveClient(refreshToken);
 
       return await streamSubmissionFileBinary({
         req,
@@ -573,6 +637,7 @@ Deno.serve(async (req) => {
         driveFileId: rec.object_path_or_file_id,
         originalFilename: rec.original_filename,
         tempBaseName: `Submission_${rec.submissions.blind_code}_${rec.submission_id.slice(0, 8)}`,
+        knownDriveMimeType: liveMeta?.mimeType ?? null,
       });
     }
 
@@ -649,7 +714,7 @@ Deno.serve(async (req) => {
           headers: {
             ...getCorsHeaders(req),
             'Content-Type': matchedAsset?.mimeType || 'image/png',
-            'Cache-Control': 'private, max-age=300',
+            'Cache-Control': 'private, no-cache, must-revalidate',
           },
         });
       }

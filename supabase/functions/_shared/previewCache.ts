@@ -21,6 +21,21 @@ export const OFFICE_MIME_BY_EXT: Record<string, string> = {
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
 
+export const GOOGLE_WORKSPACE_DOC_MIMES = new Set([
+  'application/vnd.google-apps.document',
+  'application/vnd.google-apps.presentation',
+  'application/vnd.google-apps.spreadsheet',
+]);
+
+export function isDriveCacheStale(
+  cachedModifiedAt: string | null | undefined,
+  liveModifiedAt: string | null | undefined,
+): boolean {
+  if (!liveModifiedAt) return false;
+  if (!cachedModifiedAt) return true;
+  return cachedModifiedAt !== liveModifiedAt;
+}
+
 export function getExtensionLower(filename: string): string {
   const lower = String(filename ?? '').toLowerCase().trim();
   const dot = lower.lastIndexOf('.');
@@ -81,7 +96,15 @@ export async function warmSubmissionFilePreviewCache(params: {
   originalFilename: string;
   storageNode: Pick<StorageNodeRecord, 'node_key' | 'bucket_or_folder_id' | 'provider_type'>;
   preloadedBytes?: Uint8Array | null;
-}): Promise<{ status: 'ready' | 'not_applicable' | 'failed'; cachePath: string | null; cacheMime: string | null; bytes?: Uint8Array }> {
+  knownModifiedTime?: string | null;
+  knownDriveMimeType?: string | null;
+}): Promise<{
+  status: 'ready' | 'not_applicable' | 'failed';
+  cachePath: string | null;
+  cacheMime: string | null;
+  modifiedTime?: string | null;
+  bytes?: Uint8Array;
+}> {
   const {
     adminClient,
     submissionId,
@@ -93,6 +116,8 @@ export async function warmSubmissionFilePreviewCache(params: {
     originalFilename,
     storageNode,
     preloadedBytes,
+    knownModifiedTime,
+    knownDriveMimeType,
   } = params;
 
   const plan = resolvePreviewCachePlan(originalFilename);
@@ -100,6 +125,7 @@ export async function warmSubmissionFilePreviewCache(params: {
     preview_cache_path: string | null;
     preview_cache_mime: string | null;
     preview_cache_status: 'ready' | 'not_applicable' | 'failed';
+    preview_drive_modified_at?: string | null;
   }) => {
     let q = adminClient.from('submission_files').update(fields);
     if (submissionFileId) {
@@ -137,23 +163,39 @@ export async function warmSubmissionFilePreviewCache(params: {
     }
 
     const driveClient = new GoogleDriveClient(refreshToken);
-    const sourceBytes = preloadedBytes ?? (await driveClient.downloadFileBytes(driveFileId.trim()));
+    const trimmedId = driveFileId.trim();
+    const liveMeta =
+      knownModifiedTime !== undefined && knownDriveMimeType !== undefined
+        ? { modifiedTime: knownModifiedTime, mimeType: knownDriveMimeType ?? '' }
+        : await driveClient.findFileMetadata(trimmedId).catch(() => null);
+    const resolvedModifiedTime = liveMeta?.modifiedTime ?? knownModifiedTime ?? null;
+    const driveMime = String(liveMeta?.mimeType ?? knownDriveMimeType ?? '').toLowerCase();
 
     let cacheBytes: Uint8Array;
-    if (plan.kind === 'office') {
-      const envFolderId = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_FOLDER_ID`);
-      const rootFolderId =
-        envFolderId && envFolderId.trim().length > 0
-          ? envFolderId.trim()
-          : storageNode.bucket_or_folder_id;
-      cacheBytes = await driveClient.exportOfficeFileToPdfBytes(
-        rootFolderId,
-        `Preview_${submissionId.slice(0, 8)}_${Date.now()}`,
-        plan.sourceMime,
-        sourceBytes,
-      );
+    let targetMime = plan.targetMime;
+    let targetExt = plan.targetExt;
+
+    if (GOOGLE_WORKSPACE_DOC_MIMES.has(driveMime)) {
+      cacheBytes = await driveClient.exportFileBytes(trimmedId, 'application/pdf');
+      targetMime = 'application/pdf';
+      targetExt = '.pdf';
     } else {
-      cacheBytes = sourceBytes;
+      const sourceBytes = preloadedBytes ?? (await driveClient.downloadFileBytes(trimmedId));
+      if (plan.kind === 'office') {
+        const envFolderId = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_FOLDER_ID`);
+        const rootFolderId =
+          envFolderId && envFolderId.trim().length > 0
+            ? envFolderId.trim()
+            : storageNode.bucket_or_folder_id;
+        cacheBytes = await driveClient.exportOfficeFileToPdfBytes(
+          rootFolderId,
+          `Preview_${submissionId.slice(0, 8)}_${Date.now()}`,
+          plan.sourceMime,
+          sourceBytes,
+        );
+      } else {
+        cacheBytes = sourceBytes;
+      }
     }
 
     if (cacheBytes.byteLength === 0 || cacheBytes.byteLength > MAX_CACHEABLE_BYTES) {
@@ -170,13 +212,13 @@ export async function warmSubmissionFilePreviewCache(params: {
       fileSlot,
       fileSlotKey,
       submissionVersion,
-      targetExt: plan.targetExt,
+      targetExt,
     });
 
     const { error: uploadErr } = await adminClient.storage
       .from(PREVIEW_CACHE_BUCKET)
       .upload(cachePath, cacheBytes, {
-        contentType: plan.targetMime,
+        contentType: targetMime,
         upsert: true,
         cacheControl: '3600',
       });
@@ -188,19 +230,21 @@ export async function warmSubmissionFilePreviewCache(params: {
         preview_cache_mime: null,
         preview_cache_status: 'failed',
       }).catch(() => undefined);
-      return { status: 'failed', cachePath: null, cacheMime: plan.targetMime, bytes: cacheBytes };
+      return { status: 'failed', cachePath: null, cacheMime: targetMime, bytes: cacheBytes };
     }
 
     await updateRow({
       preview_cache_path: cachePath,
-      preview_cache_mime: plan.targetMime,
+      preview_cache_mime: targetMime,
       preview_cache_status: 'ready',
+      preview_drive_modified_at: resolvedModifiedTime,
     });
 
     return {
       status: 'ready',
       cachePath,
-      cacheMime: plan.targetMime,
+      cacheMime: targetMime,
+      modifiedTime: resolvedModifiedTime,
       bytes: cacheBytes,
     };
   } catch (err) {
