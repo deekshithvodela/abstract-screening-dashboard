@@ -1,12 +1,27 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Archive, Download, ExternalLink, FileCheck2, RefreshCw, Search, Webhook } from 'lucide-react';
+import {
+  Archive,
+  Download,
+  ExternalLink,
+  FileCheck2,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Trash2,
+  Webhook,
+} from 'lucide-react';
+import { useAuth } from '../../hooks/useAuth';
 import { useEventContext } from '../../hooks/useEventContext';
 import { fetchTeamHeadQueue } from '../../services/evaluationService';
 import {
   archiveOldSubmissionVersions,
   fetchKritiBridgeReadiness,
 } from '../../services/storageAdminService';
-import { reopenFinalSubmission } from '../../services/submissionService';
+import {
+  archiveSubmissionFromScreening,
+  reinstateArchivedSubmission,
+  reopenFinalSubmission,
+} from '../../services/submissionService';
 import { KritiBridgeReadinessResponse } from '../../types/api';
 import { SubmissionRound, TeamHeadSubmissionItem } from '../../types/domain';
 import { buildDriveOpenUrl } from '../../utils/driveUrl';
@@ -15,13 +30,15 @@ import { ConfirmModal } from '../common/ConfirmModal';
 import { StatusBadge } from '../common/StatusBadge';
 import { KritiBridgePanel } from './KritiBridgePanel';
 
-type StatusFilter = 'all' | 'locked' | 'reopened' | 'with_extra';
+type StatusFilter = 'all' | 'locked' | 'reopened' | 'with_extra' | 'archived';
 
 interface SubmissionManagementProps {
   onNavigateTab?: (tab: 'events' | 'participants' | 'roles' | 'edit_scores' | 'analytics') => void;
 }
 
 export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProps) {
+  const { profile } = useAuth();
+  const isAdmin = Boolean(profile?.is_platform_admin);
   const { events, selectedEvent, selectedRound, setSelectedEventId, setSelectedRound } =
     useEventContext();
 
@@ -35,6 +52,9 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
 
   const [reopenTarget, setReopenTarget] = useState<TeamHeadSubmissionItem | null>(null);
   const [reopenReason, setReopenReason] = useState('');
+  const [archiveTarget, setArchiveTarget] = useState<TeamHeadSubmissionItem | null>(null);
+  const [archiveReason, setArchiveReason] = useState('');
+  const [reinstateTarget, setReinstateTarget] = useState<TeamHeadSubmissionItem | null>(null);
   const [bridgeReadiness, setBridgeReadiness] = useState<KritiBridgeReadinessResponse | null>(null);
   const [showBridgePanel, setShowBridgePanel] = useState(false);
 
@@ -58,14 +78,16 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
     setLoading(true);
     setError(null);
     try {
-      const items = await fetchTeamHeadQueue(selectedEvent.id, effectiveRound);
+      const items = await fetchTeamHeadQueue(selectedEvent.id, effectiveRound, {
+        includeArchived: isAdmin,
+      });
       setSubmissions(items);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed loading submissions');
     } finally {
       setLoading(false);
     }
-  }, [selectedEvent, effectiveRound]);
+  }, [selectedEvent, effectiveRound, isAdmin]);
 
   useEffect(() => {
     loadSubmissions();
@@ -110,27 +132,34 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
   };
 
   const counts = useMemo(() => {
-    const total = submissions.length;
-    const locked = submissions.filter((s) => s.is_locked).length;
-    const reopened = submissions.filter(
+    const activeSubs = submissions.filter((s) => s.status !== 'archived');
+    const total = activeSubs.length;
+    const locked = activeSubs.filter((s) => s.is_locked).length;
+    const reopened = activeSubs.filter(
       (s) => s.status === 'administratively_reopened' || !s.is_locked,
     ).length;
-    const withExtra = submissions.filter((s) => (s.extra_files?.length ?? 0) > 0).length;
-    return { total, locked, reopened, withExtra };
+    const withExtra = activeSubs.filter((s) => (s.extra_files?.length ?? 0) > 0).length;
+    const archived = submissions.filter((s) => s.status === 'archived').length;
+    return { total, locked, reopened, withExtra, archived };
   }, [submissions]);
 
   const filteredSubs = useMemo(() => {
     const q = search.trim().toLowerCase();
     return submissions.filter((s) => {
-      if (statusFilter === 'locked' && !s.is_locked) return false;
-      if (
-        statusFilter === 'reopened' &&
-        s.status !== 'administratively_reopened' &&
-        s.is_locked
-      ) {
-        return false;
+      if (statusFilter === 'archived') {
+        if (s.status !== 'archived') return false;
+      } else {
+        if (s.status === 'archived') return false;
+        if (statusFilter === 'locked' && !s.is_locked) return false;
+        if (
+          statusFilter === 'reopened' &&
+          s.status !== 'administratively_reopened' &&
+          s.is_locked
+        ) {
+          return false;
+        }
+        if (statusFilter === 'with_extra' && (s.extra_files?.length ?? 0) === 0) return false;
       }
-      if (statusFilter === 'with_extra' && (s.extra_files?.length ?? 0) === 0) return false;
 
       if (!q) return true;
       return (
@@ -160,6 +189,51 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
       await loadSubmissions();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Reopen failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleArchiveConfirm = async () => {
+    if (!archiveTarget || !isAdmin) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await archiveSubmissionFromScreening(archiveTarget.submission_id, archiveReason);
+      const code = archiveTarget.blind_code ?? archiveTarget.participant_name;
+      setArchiveTarget(null);
+      setArchiveReason('');
+      setNotice(
+        `Removed ${code} from screening across all roles and moved ${res.moved_files} file(s) to Drive archive.${
+          res.warnings.length > 0 ? ` (${res.warnings[0]})` : ''
+        }`,
+      );
+      await loadSubmissions();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed removing submission from screening');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReinstateConfirm = async () => {
+    if (!reinstateTarget || !isAdmin) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await reinstateArchivedSubmission(reinstateTarget.submission_id);
+      const code = reinstateTarget.blind_code ?? reinstateTarget.participant_name;
+      setReinstateTarget(null);
+      setNotice(
+        `Reinstated ${code} (${res.restored_status.replace(/_/g, ' ')}) and moved ${res.moved_files} file(s) back to active submissions.${
+          res.warnings.length > 0 ? ` (${res.warnings[0]})` : ''
+        }`,
+      );
+      await loadSubmissions();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed reinstating submission');
     } finally {
       setBusy(false);
     }
@@ -406,6 +480,7 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
                 { id: 'locked', label: `Locked (${counts.locked})` },
                 { id: 'reopened', label: `Reopened (${counts.reopened})` },
                 { id: 'with_extra', label: `With Attachments (${counts.withExtra})` },
+                ...(isAdmin ? [{ id: 'archived' as const, label: `Removed (${counts.archived})` }] : []),
               ] as Array<{ id: StatusFilter; label: string }>
             ).map((pill) => (
               <button
@@ -547,20 +622,49 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
                       <StatusBadge status={s.status} />
                     </td>
                     <td>
-                      {s.is_locked ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-warning"
-                          disabled={busy}
-                          onClick={() => setReopenTarget(s)}
-                        >
-                          <RefreshCw size={13} aria-hidden="true" /> Allow Resubmit
-                        </button>
-                      ) : (
-                        <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                          Unlocked for delegate
-                        </span>
-                      )}
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        {s.status === 'archived' ? (
+                          isAdmin && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              disabled={busy}
+                              aria-label={`Reinstate ${s.blind_code ?? s.participant_name}`}
+                              onClick={() => setReinstateTarget(s)}
+                            >
+                              <RotateCcw size={13} aria-hidden="true" /> Reinstate
+                            </button>
+                          )
+                        ) : (
+                          <>
+                            {s.is_locked ? (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-warning"
+                                disabled={busy}
+                                onClick={() => setReopenTarget(s)}
+                              >
+                                <RefreshCw size={13} aria-hidden="true" /> Allow Resubmit
+                              </button>
+                            ) : (
+                              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                                Unlocked for delegate
+                              </span>
+                            )}
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                disabled={busy}
+                                aria-label={`Remove ${s.blind_code ?? s.participant_name} from screening`}
+                                onClick={() => setArchiveTarget(s)}
+                              >
+                                <Trash2 size={13} aria-hidden="true" /> Remove
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -615,6 +719,42 @@ export function SubmissionManagement({ onNavigateTab }: SubmissionManagementProp
           onChange={(e) => setReopenReason(e.target.value)}
         />
       </ConfirmModal>
+
+      <ConfirmModal
+        open={archiveTarget !== null}
+        title="Remove Listing from Screening"
+        description={`Removing submission ${archiveTarget?.blind_code} (${archiveTarget?.participant_name}) hides it from Screening for all roles (Judges, Team Heads, Admin Screening), Rankings, View Scores, and Kakatiya Chronicles, and moves its Drive file(s) into the event archive folder. You can reinstate it later if needed.`}
+        confirmLabel="Remove from Screening"
+        variant="danger"
+        busy={busy}
+        onCancel={() => {
+          setArchiveTarget(null);
+          setArchiveReason('');
+        }}
+        onConfirm={handleArchiveConfirm}
+      >
+        <label className="field-label" htmlFor="archive-reason-textarea">
+          Administrative Note (Optional)
+        </label>
+        <textarea
+          id="archive-reason-textarea"
+          className="textarea"
+          rows={2}
+          placeholder="Optional reason for removing this entry from screening..."
+          value={archiveReason}
+          onChange={(e) => setArchiveReason(e.target.value)}
+        />
+      </ConfirmModal>
+
+      <ConfirmModal
+        open={reinstateTarget !== null}
+        title="Reinstate Submission to Active Screening"
+        description={`Reinstating submission ${reinstateTarget?.blind_code} (${reinstateTarget?.participant_name}) moves its active Drive file(s) back from the archive folder into active submissions and restores its previous status across Screening and Evaluations.`}
+        confirmLabel="Reinstate Submission"
+        busy={busy}
+        onCancel={() => setReinstateTarget(null)}
+        onConfirm={handleReinstateConfirm}
+      />
     </div>
   );
 }

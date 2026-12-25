@@ -99,11 +99,24 @@ interface SandboxState {
     title: string;
     department: string | null;
     blind_code: string;
-    status: 'final' | 'under_evaluation' | 'evaluation_completed' | 'administratively_reopened';
+    status:
+      | 'final'
+      | 'under_evaluation'
+      | 'evaluation_completed'
+      | 'administratively_reopened'
+      | 'archived';
+    archived_previous_status?:
+      | 'final'
+      | 'under_evaluation'
+      | 'evaluation_completed'
+      | 'administratively_reopened'
+      | null;
+    archive_reason?: string | null;
     submission_version: number;
     is_locked: boolean;
     drive_file_id: string | null;
     drive_folder_id?: string | null;
+    pre_archive_drive_folder_id?: string | null;
     drive_url: string | null;
     submitted_at: string;
     reopen_reason: string | null;
@@ -117,6 +130,7 @@ interface SandboxState {
       heading: string;
       drive_file_id: string;
       drive_folder_id: string;
+      pre_archive_drive_folder_id?: string | null;
       drive_preview_url: string;
       original_filename: string;
       file_size_bytes: number;
@@ -2198,6 +2212,98 @@ export const localSandbox = {
     }
   },
 
+  archiveSubmission(submissionId: string, reason?: string): { moved_files: number; warnings: string[] } {
+    requireSandboxAdmin();
+    const sub = state.submissions.find((s) => s.id === submissionId);
+    if (!sub) throw new Error('Submission not found');
+    if (sub.status === 'archived') {
+      throw new Error('Submission is already removed from screening.');
+    }
+
+    const ev = state.events.find((e) => e.id === sub.event_id);
+    const archiveFolderId = `1DemoArchiveFolder_${ev?.slug ?? sub.event_id}_${sub.submission_round}`;
+    let movedFiles = 0;
+
+    if (sub.drive_file_id) {
+      sub.pre_archive_drive_folder_id =
+        sub.pre_archive_drive_folder_id ??
+        sub.drive_folder_id ??
+        `1DemoDriveFolder_${ev?.slug ?? sub.event_id}_${sub.submission_round}`;
+      sub.drive_folder_id = archiveFolderId;
+      movedFiles += 1;
+    }
+    for (const ef of sub.extra_files ?? []) {
+      if (ef.drive_file_id) {
+        ef.pre_archive_drive_folder_id = ef.pre_archive_drive_folder_id ?? ef.drive_folder_id;
+        ef.drive_folder_id = archiveFolderId;
+        movedFiles += 1;
+      }
+    }
+
+    sub.archived_previous_status = sub.status;
+    sub.archive_reason = reason?.trim() || null;
+    sub.status = 'archived';
+    sub.is_locked = true;
+
+    return { moved_files: movedFiles, warnings: [] };
+  },
+
+  reinstateSubmission(submissionId: string): {
+    restored_status: string;
+    moved_files: number;
+    warnings: string[];
+  } {
+    requireSandboxAdmin();
+    const sub = state.submissions.find((s) => s.id === submissionId);
+    if (!sub) throw new Error('Submission not found');
+    if (sub.status !== 'archived') {
+      throw new Error('Only removed/archived submissions can be reinstated.');
+    }
+
+    const restoredStatus = sub.archived_previous_status ?? 'final';
+    if (['final', 'under_evaluation', 'evaluation_completed'].includes(restoredStatus)) {
+      const conflict = state.submissions.find(
+        (other) =>
+          other.id !== sub.id &&
+          other.event_id === sub.event_id &&
+          other.participant_id === sub.participant_id &&
+          other.submission_round === sub.submission_round &&
+          ['final', 'under_evaluation', 'evaluation_completed'].includes(other.status),
+      );
+      if (conflict) {
+        throw new Error(
+          `Cannot reinstate: delegate already has an active final submission (${conflict.blind_code}) in this round.`,
+        );
+      }
+    }
+
+    const ev = state.events.find((e) => e.id === sub.event_id);
+    const defaultFolderId = `1DemoDriveFolder_${ev?.slug ?? sub.event_id}_${sub.submission_round}`;
+    let movedFiles = 0;
+
+    if (sub.drive_file_id) {
+      sub.drive_folder_id = sub.pre_archive_drive_folder_id ?? defaultFolderId;
+      sub.pre_archive_drive_folder_id = null;
+      movedFiles += 1;
+    }
+    for (const ef of sub.extra_files ?? []) {
+      if (ef.drive_file_id) {
+        ef.drive_folder_id =
+          ef.pre_archive_drive_folder_id ??
+          `1DemoDriveFolder_${ev?.slug ?? sub.event_id}_${ef.slot_key}`;
+        ef.pre_archive_drive_folder_id = null;
+        movedFiles += 1;
+      }
+    }
+
+    sub.status = restoredStatus;
+    sub.is_locked = restoredStatus !== 'administratively_reopened';
+    sub.archived_previous_status = null;
+    sub.archive_reason = null;
+
+    return { restored_status: restoredStatus, moved_files: movedFiles, warnings: [] };
+  },
+
   fetchJudgeQueue(eventId: string, round: SubmissionRound): JudgeSubmissionItem[] {
     const profile = requireSandboxEventRole(eventId, 'judge');
     const ev = state.events.find((e) => e.id === eventId)!;
@@ -2209,7 +2315,7 @@ export const localSandbox = {
         (s) =>
           s.event_id === eventId &&
           s.submission_round === round &&
-          s.status !== 'administratively_reopened',
+          ['final', 'under_evaluation', 'evaluation_completed'].includes(s.status),
       )
       .map((s) => {
         const myEval = state.evaluations.find(
@@ -2258,11 +2364,21 @@ export const localSandbox = {
       });
   },
 
-  fetchTeamHeadQueue(eventId: string, round: SubmissionRound): TeamHeadSubmissionItem[] {
-    requireSandboxEventRole(eventId, 'team_head');
+  fetchTeamHeadQueue(
+    eventId: string,
+    round: SubmissionRound,
+    options?: { includeArchived?: boolean },
+  ): TeamHeadSubmissionItem[] {
+    const caller = requireSandboxEventRole(eventId, 'team_head');
+    const includeArchived = Boolean(options?.includeArchived && caller.is_platform_admin);
     const ev = state.events.find((e) => e.id === eventId)!;
     return state.submissions
-      .filter((s) => s.event_id === eventId && s.submission_round === round)
+      .filter(
+        (s) =>
+          s.event_id === eventId &&
+          s.submission_round === round &&
+          (includeArchived || s.status !== 'archived'),
+      )
       .map((s) => {
         const p = state.profiles.find((pr) => pr.id === s.participant_id)!;
         const reg = state.registrations.find(
@@ -2316,6 +2432,8 @@ export const localSandbox = {
           is_finalist: Boolean(reg?.is_finalist),
           submission_version: s.submission_version,
           reopen_reason: s.reopen_reason,
+          archived_previous_status: s.archived_previous_status ?? null,
+          archive_reason: s.archive_reason ?? null,
           drive_folder_id: s.drive_folder_id ?? null,
           extra_drive_folder_id: allExtras[0]?.drive_folder_id ?? null,
           submission_type: round === 'finals' ? ev.finals_submission_type : ev.submission_type,
@@ -2392,6 +2510,7 @@ export const localSandbox = {
           e.is_active &&
           sub?.event_id === eventId &&
           sub?.submission_round === round &&
+          ['final', 'under_evaluation', 'evaluation_completed'].includes(sub.status) &&
           e.judge_profile_id === profile.id
         );
       })
@@ -2538,7 +2657,10 @@ export const localSandbox = {
         .map((ex) => ex.judge_profile_id),
     );
     const subs = state.submissions.filter(
-      (s) => s.event_id === eventId && s.submission_round === round,
+      (s) =>
+        s.event_id === eventId &&
+        s.submission_round === round &&
+        ['final', 'under_evaluation', 'evaluation_completed'].includes(s.status),
     );
     const base = subs.map((s) => {
       const p = state.profiles.find((pr) => pr.id === s.participant_id)!;
@@ -2627,7 +2749,13 @@ export const localSandbox = {
     if (round !== configuredRound) return [];
     return state.submissions
       .filter((s) => {
-        if (s.event_id !== eventId || s.submission_round !== round) return false;
+        if (
+          s.event_id !== eventId ||
+          s.submission_round !== round ||
+          !['final', 'under_evaluation', 'evaluation_completed'].includes(s.status)
+        ) {
+          return false;
+        }
         const reg = state.registrations.find(
           (r) =>
             r.event_id === s.event_id &&
@@ -2901,7 +3029,10 @@ export const localSandbox = {
       (r) => r.status === 'active' && (!eventId || r.event_id === eventId),
     );
     const subs = state.submissions.filter(
-      (s) => s.submission_round === round && (!eventId || s.event_id === eventId),
+      (s) =>
+        s.submission_round === round &&
+        ['final', 'under_evaluation', 'evaluation_completed'].includes(s.status) &&
+        (!eventId || s.event_id === eventId),
     );
     const completedEvals = subs.filter((s) =>
       state.evaluations.some((e) => e.submission_id === s.id && e.is_active),

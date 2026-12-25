@@ -147,7 +147,7 @@ export function ScreeningWorkspace() {
 
       setRubric(activeRubric);
       if (effectiveMode === 'judge') {
-        const q = items as JudgeSubmissionItem[];
+        const q = (items as JudgeSubmissionItem[]).filter((i) => i.status !== 'archived');
         setJudgeQueue(q);
         setTeamHeadQueue([]);
         setTeamHeadDriveFolders([]);
@@ -172,7 +172,7 @@ export function ScreeningWorkspace() {
           setCurrentIndex((prev) => (prev < q.length ? prev : 0));
         }
       } else {
-        const tq = items as TeamHeadSubmissionItem[];
+        const tq = (items as TeamHeadSubmissionItem[]).filter((i) => i.status !== 'archived');
         setTeamHeadQueue(tq);
         setJudgeQueue([]);
         setTeamHeadDriveFolders(driveFolders);

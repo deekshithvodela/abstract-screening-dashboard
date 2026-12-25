@@ -22,7 +22,7 @@ export const SUBMISSION_STATUS_LABELS: Record<string, string> = {
   under_evaluation: 'Under evaluation',
   evaluation_completed: 'Evaluation completed',
   administratively_reopened: 'Reopened by administrator',
-  archived: 'Archived',
+  archived: 'Removed from Screening',
 };
 
 /**

@@ -293,3 +293,38 @@ export async function reopenFinalSubmission(submissionId: string, reason: string
   });
 }
 
+export async function archiveSubmissionFromScreening(
+  submissionId: string,
+  reason?: string,
+): Promise<{ moved_files: number; warnings: string[] }> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.archiveSubmission(submissionId, reason?.trim());
+  }
+  return await invokeEdgeFunction<{
+    success: boolean;
+    moved_files: number;
+    warnings: string[];
+  }>('archive-submission', {
+    action: 'archive',
+    submission_id: submissionId,
+    ...(reason?.trim() ? { reason: reason.trim() } : {}),
+  });
+}
+
+export async function reinstateArchivedSubmission(
+  submissionId: string,
+): Promise<{ restored_status: string; moved_files: number; warnings: string[] }> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.reinstateSubmission(submissionId);
+  }
+  return await invokeEdgeFunction<{
+    success: boolean;
+    restored_status: string;
+    moved_files: number;
+    warnings: string[];
+  }>('archive-submission', {
+    action: 'reinstate',
+    submission_id: submissionId,
+  });
+}
+

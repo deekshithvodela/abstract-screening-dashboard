@@ -58,6 +58,9 @@ verify_jwt = true
 [functions.manage-staff-auth]
 verify_jwt = true
 
+[functions.archive-submission]
+verify_jwt = true
+
 [functions.ingest-submission]
 verify_jwt = false
 

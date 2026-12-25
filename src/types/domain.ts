@@ -238,6 +238,8 @@ export interface TeamHeadSubmissionItem extends Omit<
   is_finalist: boolean;
   submission_version: number;
   reopen_reason: string | null;
+  archived_previous_status?: SubmissionStatus | null;
+  archive_reason?: string | null;
   drive_folder_id?: string | null;
   extra_drive_folder_id?: string | null;
   evaluations: Array<{

@@ -49,12 +49,14 @@ export async function fetchJudgeQueue(
 export async function fetchTeamHeadQueue(
   eventId: string,
   round: SubmissionRound = 'prelims',
+  options?: { includeArchived?: boolean },
 ): Promise<TeamHeadSubmissionItem[]> {
-  if (isLocalSandboxActive()) return localSandbox.fetchTeamHeadQueue(eventId, round);
+  if (isLocalSandboxActive()) return localSandbox.fetchTeamHeadQueue(eventId, round, options);
   const supabase = getSupabaseClient();
   const { data, error } = await supabase.rpc('get_team_head_submissions', {
     p_event_id: eventId,
     p_round: round,
+    ...(options?.includeArchived ? { p_include_archived: true } : {}),
   });
   if (error) throw new Error(error.message);
   return (data ?? []) as TeamHeadSubmissionItem[];

@@ -248,6 +248,41 @@ export class GoogleDriveStorageProvider implements StorageProvider {
     return { archiveFolderId };
   }
 
+  async restoreArchivedFileObject(params: {
+    fileId: string;
+    previousParentId?: string | null;
+    targetFolderId?: string | null;
+    eventSlug: string;
+    eventFolderName?: string;
+    submissionRound: string;
+    subfolderName?: string | null;
+  }): Promise<{ activeFolderId: string }> {
+    let activeFolderId = params.targetFolderId?.trim() || '';
+    if (!activeFolderId) {
+      const eventFolderId = await this.resolveEventRoundFolder(
+        params.submissionRound,
+        params.eventFolderName ?? params.eventSlug,
+      );
+      activeFolderId = params.subfolderName?.trim()
+        ? await this.client.ensureSubfolder(
+            eventFolderId,
+            sanitizeStorageSegment(params.subfolderName, 'Additional Files'),
+          )
+        : eventFolderId;
+    }
+
+    if (params.previousParentId?.trim() === activeFolderId) {
+      return { activeFolderId };
+    }
+
+    await this.client.moveFileToFolder(
+      params.fileId,
+      activeFolderId,
+      params.previousParentId?.trim() ? [params.previousParentId.trim()] : undefined,
+    );
+    return { activeFolderId };
+  }
+
   async ensureEventFolder(params: {
     eventFolderName: string;
     submissionRound: string;

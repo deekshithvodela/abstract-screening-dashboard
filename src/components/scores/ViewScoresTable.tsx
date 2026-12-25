@@ -54,7 +54,7 @@ export function ViewScoresTable() {
 
       if (canSeeIdentities) {
         const items = await fetchTeamHeadQueue(selectedEvent.id, selectedRound);
-        setOversightRows(items);
+        setOversightRows(items.filter((i) => i.status !== 'archived'));
         setJudgeRows([]);
       } else if (isJudge) {
         const items = await fetchJudgeScores(selectedEvent.id, selectedRound);

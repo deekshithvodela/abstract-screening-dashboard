@@ -121,6 +121,17 @@ export interface StorageProvider {
     submissionRound: string;
   }): Promise<{ archiveFolderId: string }>;
 
+  /** Move an archived Drive file back out of `archive/` into the active event/extra folder on reinstatement. */
+  restoreArchivedFileObject?(params: {
+    fileId: string;
+    previousParentId?: string | null;
+    targetFolderId?: string | null;
+    eventSlug: string;
+    eventFolderName?: string;
+    submissionRound: string;
+    subfolderName?: string | null;
+  }): Promise<{ activeFolderId: string }>;
+
   convertLegacyDocToDocx?(bytes: Uint8Array, tempName: string): Promise<Uint8Array>;
 
   downloadObjectBytes?(objectPathOrFileId: string): Promise<Uint8Array>;
