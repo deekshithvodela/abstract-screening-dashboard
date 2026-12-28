@@ -1460,6 +1460,10 @@ body.modal-scroll-locked {
   min-width: 0;
 }
 
+.chronicles-layout:has(> .team-head-trigger-row) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .chronicles-sidebar {
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -1585,6 +1589,10 @@ body.modal-scroll-locked {
   .team-head-trigger-row {
     grid-column: 1 / -1;
     margin-bottom: 2px;
+  }
+
+  .chronicles-layout {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

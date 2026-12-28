@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Award, BookOpen, FileText, Image as ImageIcon, RefreshCw, Sparkles } from 'lucide-react';
+import { BookOpen, Eye, FileText, Image as ImageIcon, RefreshCw, Sparkles } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { useEventContext } from '../../hooks/useEventContext';
 import { upsertEvent } from '../../services/eventService';
 import {
   fetchChroniclesRenderMedia,
+  fetchChroniclesShortlistedFallback,
   fetchChroniclesSubmissions,
   triggerChroniclesExtraction,
 } from '../../services/evaluationService';
@@ -18,7 +19,11 @@ import {
   RenderedPosterImage,
   renderPdfBytesToHighResImages,
 } from '../../utils/pdfToImages';
+import { DriveEmbedViewer } from '../screening/DriveEmbedViewer';
 import { StructuredCopyReader } from '../screening/StructuredCopyReader';
+import { ChroniclesSidebar } from './ChroniclesSidebar';
+
+type ChroniclesWorkspaceView = 'copy_paste' | 'preview';
 
 export function KakatiyaChroniclesPage() {
   let auth: ReturnType<typeof useAuth> | null = null;
@@ -34,6 +39,8 @@ export function KakatiyaChroniclesPage() {
   const [activeEventId, setActiveEventId] = useState<string>('');
   const [items, setItems] = useState<ChroniclesSubmissionItem[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [workspaceView, setWorkspaceView] = useState<ChroniclesWorkspaceView>('copy_paste');
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [renderingImages, setRenderingImages] = useState(false);
@@ -65,20 +72,44 @@ export function KakatiyaChroniclesPage() {
   const loadSubmissions = useCallback(async () => {
     if (!activeEventId) {
       setItems([]);
+      setBackupNotice(null);
       return;
     }
     setLoading(true);
     setError(null);
+    setBackupNotice(null);
     try {
       const data = await fetchChroniclesSubmissions(activeEventId, activeRound);
       setItems(data);
       setSelectedIndex(0);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed loading Kakatiya Chronicles content');
+    } catch (primaryErr) {
+      const primaryMessage =
+        primaryErr instanceof Error ? primaryErr.message : 'Failed loading Kakatiya Chronicles content';
+      try {
+        const fallbackData = await fetchChroniclesShortlistedFallback(
+          activeEventId,
+          activeRound,
+          activeEvent?.name ?? '',
+        );
+        if (fallbackData.length > 0) {
+          setItems(fallbackData);
+          setSelectedIndex(0);
+          setWorkspaceView('preview');
+          setBackupNotice(
+            `Chronicles extraction list encountered an error (${primaryMessage}). Loaded backup shortlisted list cleanly in Document Preview mode.`,
+          );
+          return;
+        }
+        setItems([]);
+        setError(primaryMessage);
+      } catch {
+        setItems([]);
+        setError(primaryMessage);
+      }
     } finally {
       setLoading(false);
     }
-  }, [activeEventId, activeRound]);
+  }, [activeEventId, activeRound, activeEvent?.name]);
 
   useEffect(() => {
     loadSubmissions();
@@ -337,6 +368,12 @@ export function KakatiyaChroniclesPage() {
           </div>
         )}
 
+        {backupNotice && (
+          <div className="alert warning" role="status">
+            {backupNotice}
+          </div>
+        )}
+
         {chroniclesEvents.length === 0 ? (
           <div className="alert info">
             No events are currently enabled for Kakatiya Chronicles. An Administrator can toggle{' '}
@@ -356,71 +393,14 @@ export function KakatiyaChroniclesPage() {
           </div>
         ) : (
           <div className="chronicles-layout">
-            <aside className="chronicles-sidebar" aria-label="Shortlisted entries">
-              <div
-                style={{
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  color: 'var(--text-muted)',
-                  padding: '2px 4px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                }}
-              >
-                <Award size={13} color="var(--primary)" aria-hidden="true" />
-                Shortlisted Entries ({items.length})
-              </div>
-              {items.map((item, idx) => {
-                const active = idx === selectedIndex;
-                return (
-                  <button
-                    key={item.submission_id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setSelectedIndex(idx)}
-                    style={{
-                      width: '100%',
-                      minWidth: 0,
-                      overflow: 'hidden',
-                      textAlign: 'left',
-                      padding: '10px',
-                      borderRadius: '6px',
-                      border: active ? '2px solid var(--primary)' : '1px solid var(--border)',
-                      background: active ? 'var(--primary-soft)' : 'var(--surface)',
-                      color: 'var(--text)',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        gap: '6px',
-                        marginBottom: '4px',
-                      }}
-                    >
-                      <strong style={{ fontSize: '13px' }}>
-                        {item.team_name ? `${item.team_name} • ` : ''}
-                        {item.participant_name}
-                      </strong>
-                      <code style={{ fontSize: '11px' }}>{item.blind_code}</code>
-                    </div>
-                    <div
-                      style={{
-                        fontSize: '12px',
-                        color: 'var(--text-muted)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {item.title}
-                    </div>
-                  </button>
-                );
-              })}
-            </aside>
+            <ChroniclesSidebar
+              items={items}
+              selectedSubmissionId={currentItem?.submission_id ?? null}
+              onSelectSubmission={(submissionId) => {
+                const idx = items.findIndex((i) => i.submission_id === submissionId);
+                if (idx >= 0) setSelectedIndex(idx);
+              }}
+            />
 
             <section style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div
@@ -462,69 +442,111 @@ export function KakatiyaChroniclesPage() {
                     {currentItem.submission_round})
                   </div>
                 </div>
-                {activeDisplayMode === 'image' ? (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={renderingImages}
-                    onClick={() => setRenderNonce((n) => n + 1)}
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <div
+                    className="plasma-subtabs"
+                    role="group"
+                    aria-label="Chronicles Workspace View"
                   >
-                    <RefreshCw size={14} aria-hidden="true" />
-                    {renderingImages ? 'Rendering Images...' : 'Re-render High-Res Images'}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${currentItem.structured_status !== 'ready' ? 'btn-primary' : ''}`}
-                    disabled={extracting}
-                    onClick={() => handleExtractOnDemand(true)}
-                  >
-                    <Sparkles size={14} />
-                    {extracting
-                      ? 'Extracting...'
-                      : currentItem.structured_status === 'ready'
-                        ? 'Re-extract Paragraphs & Lists'
-                        : 'Extract Paragraphs & Lists'}
-                  </button>
-                )}
+                    <button
+                      type="button"
+                      className={`plasma-subtab ${workspaceView === 'copy_paste' ? 'active' : ''}`}
+                      aria-pressed={workspaceView === 'copy_paste'}
+                      onClick={() => setWorkspaceView('copy_paste')}
+                    >
+                      <FileText size={13} aria-hidden="true" style={{ marginRight: '4px', verticalAlign: '-2px' }} />
+                      Copy-Paste View
+                    </button>
+                    <button
+                      type="button"
+                      className={`plasma-subtab ${workspaceView === 'preview' ? 'active' : ''}`}
+                      aria-pressed={workspaceView === 'preview'}
+                      onClick={() => setWorkspaceView('preview')}
+                    >
+                      <Eye size={13} aria-hidden="true" style={{ marginRight: '4px', verticalAlign: '-2px' }} />
+                      Document Preview
+                    </button>
+                  </div>
+
+                  {workspaceView === 'copy_paste' &&
+                    (activeDisplayMode === 'image' ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={renderingImages}
+                        onClick={() => setRenderNonce((n) => n + 1)}
+                      >
+                        <RefreshCw size={14} aria-hidden="true" />
+                        {renderingImages ? 'Rendering Images...' : 'Re-render High-Res Images'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${currentItem.structured_status !== 'ready' ? 'btn-primary' : ''}`}
+                        disabled={extracting}
+                        onClick={() => handleExtractOnDemand(true)}
+                      >
+                        <Sparkles size={14} />
+                        {extracting
+                          ? 'Extracting...'
+                          : currentItem.structured_status === 'ready'
+                            ? 'Re-extract Paragraphs & Lists'
+                            : 'Extract Paragraphs & Lists'}
+                      </button>
+                    ))}
+                </div>
               </div>
 
-              <StructuredCopyReader
-                blocks={currentItem.structured_content}
-                status={currentItem.structured_status}
-                driveFileId={currentItem.drive_file_id}
-                previewUrl={currentItem.drive_preview_url}
-                submissionId={currentItem.submission_id}
-                displayMode={activeDisplayMode}
-                renderedImages={renderedImages}
-                imageLoading={renderingImages}
-                imageError={imageError}
-                submissionMeta={{
-                  title: currentItem.title,
-                  authorsText:
-                    currentItem.team_members && currentItem.team_members.length > 0
-                      ? Array.from(
-                          new Set([
-                            currentItem.participant_name,
-                            ...currentItem.team_members.map((m) => m.full_name).filter(Boolean),
-                          ]),
-                        ).join(', ')
-                      : currentItem.participant_name,
-                  teamName: currentItem.team_name ?? null,
-                  college:
-                    currentItem.team_members && currentItem.team_members.length > 0
-                      ? Array.from(
-                          new Set(
-                            [
-                              currentItem.college,
-                              ...currentItem.team_members.map((m) => m.college ?? null),
-                            ].filter((c): c is string => Boolean(c && c.trim())),
-                          ),
-                        ).join(', ') || currentItem.college
-                      : currentItem.college,
-                  department: currentItem.department,
-                }}
-              />
+              {workspaceView === 'preview' ? (
+                <DriveEmbedViewer
+                  previewUrl={currentItem.drive_preview_url}
+                  fileId={currentItem.drive_file_id}
+                  title={currentItem.title}
+                  allowForceRefresh={isAdmin}
+                  screeningMediaContext={{
+                    submissionId: currentItem.submission_id,
+                    slotKey: 'primary',
+                  }}
+                />
+              ) : (
+                <StructuredCopyReader
+                  blocks={currentItem.structured_content}
+                  status={currentItem.structured_status}
+                  driveFileId={currentItem.drive_file_id}
+                  previewUrl={currentItem.drive_preview_url}
+                  submissionId={currentItem.submission_id}
+                  displayMode={activeDisplayMode}
+                  renderedImages={renderedImages}
+                  imageLoading={renderingImages}
+                  imageError={imageError}
+                  submissionMeta={{
+                    title: currentItem.title,
+                    authorsText:
+                      currentItem.team_members && currentItem.team_members.length > 0
+                        ? Array.from(
+                            new Set([
+                              currentItem.participant_name,
+                              ...currentItem.team_members.map((m) => m.full_name).filter(Boolean),
+                            ]),
+                          ).join(', ')
+                        : currentItem.participant_name,
+                    teamName: currentItem.team_name ?? null,
+                    college:
+                      currentItem.team_members && currentItem.team_members.length > 0
+                        ? Array.from(
+                            new Set(
+                              [
+                                currentItem.college,
+                                ...currentItem.team_members.map((m) => m.college ?? null),
+                              ].filter((c): c is string => Boolean(c && c.trim())),
+                            ),
+                          ).join(', ') || currentItem.college
+                        : currentItem.college,
+                    department: currentItem.department,
+                  }}
+                />
+              )}
 
               <div style={{ display: 'flex', gap: '10px' }}>
                 <button

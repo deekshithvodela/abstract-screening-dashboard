@@ -122,6 +122,48 @@ export async function fetchChroniclesSubmissions(
   return (data ?? []) as ChroniclesSubmissionItem[];
 }
 
+export async function fetchChroniclesShortlistedFallback(
+  eventId: string,
+  round: SubmissionRound = 'prelims',
+  eventName = '',
+): Promise<ChroniclesSubmissionItem[]> {
+  if (isLocalSandboxActive()) return localSandbox.fetchChroniclesSubmissions(eventId, round);
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase.rpc('get_chronicles_shortlisted_candidates', {
+    p_event_id: eventId,
+    p_round: round,
+  });
+  if (!error && Array.isArray(data)) {
+    return data as ChroniclesSubmissionItem[];
+  }
+  // Last-resort backup for Platform Admins / Team Heads if Chronicles RPC fails
+  const thItems = await fetchTeamHeadQueue(eventId, round);
+  return thItems
+    .filter((i) => i.is_finalist && i.status !== 'archived')
+    .map((i) => ({
+      submission_id: i.submission_id,
+      event_id: i.event_id,
+      event_name: eventName || 'Event',
+      submission_round: i.submission_round,
+      participant_name: i.participant_name,
+      participant_email: i.participant_email,
+      college: i.college,
+      department: i.department,
+      team_id: i.team_id ?? null,
+      team_name: i.team_name ?? null,
+      team_members: i.team_members ?? null,
+      blind_code: i.blind_code,
+      title: i.title,
+      submitted_at: i.submitted_at ?? '',
+      drive_file_id: i.drive_file_id,
+      drive_preview_url: i.drive_preview_url,
+      structured_content: i.structured_content,
+      extracted_media: i.extracted_media,
+      structured_status: i.structured_status,
+      structured_error: null,
+    }));
+}
+
 export async function triggerChroniclesExtraction(
   submissionId: string,
   force = false,
