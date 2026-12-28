@@ -2719,6 +2719,25 @@ export const localSandbox = {
         s.submission_round === round &&
         ['final', 'under_evaluation', 'evaluation_completed'].includes(s.status),
     );
+    const subIds = new Set(subs.map((s) => s.id));
+    const completeJudgeIds = new Set<string>();
+    if (subs.length > 0) {
+      const evaluatedSubsByJudge = new Map<string, Set<string>>();
+      for (const e of state.evaluations) {
+        if (!e.is_active || !subIds.has(e.submission_id) || excludedIds.has(e.judge_profile_id)) {
+          continue;
+        }
+        const set = evaluatedSubsByJudge.get(e.judge_profile_id) ?? new Set<string>();
+        set.add(e.submission_id);
+        evaluatedSubsByJudge.set(e.judge_profile_id, set);
+      }
+      for (const [jpId, evaluatedSet] of evaluatedSubsByJudge.entries()) {
+        if (evaluatedSet.size >= subs.length) {
+          completeJudgeIds.add(jpId);
+        }
+      }
+    }
+
     const base = subs.map((s) => {
       const p = state.profiles.find((pr) => pr.id === s.participant_id)!;
       const reg = state.registrations.find(
@@ -2728,7 +2747,7 @@ export const localSandbox = {
         (e) =>
           e.submission_id === s.id &&
           e.is_active &&
-          !excludedIds.has(e.judge_profile_id),
+          completeJudgeIds.has(e.judge_profile_id),
       );
       const scores = evals.map((e) => e.total_weighted_score);
       const avg =

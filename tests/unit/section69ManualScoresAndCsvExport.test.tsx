@@ -231,7 +231,22 @@ describe('Section 69: Manual Score Override, Detailed CSV Exports & Re-evaluatio
 
   it('exports Rankings and Finalists CSVs with Average Score, per-criterion averages, and per-judge criterion/total breakdowns', async () => {
     const rubric = localSandbox.fetchActiveRubric('ev-kriti', 'prelims')!;
-    const firstCritName = rubric.judging_criteria![0].name;
+    const criteria = rubric.judging_criteria!;
+    const firstCritName = criteria[0].name;
+
+    // Make prof-judge complete (3/3 by scoring sub-k2) so complete-judge columns appear in RankingDashboard export
+    setLocalTestPersona('judge');
+    localSandbox.submitJudgeEvaluation({
+      submissionId: 'sub-k2',
+      drafts: Object.fromEntries(
+        criteria.map((c) => [
+          c.id,
+          c.criterion_type === 'numeric_scale' ? { score_numeric: 8 } : { score_label: 'Accept' },
+        ]),
+      ),
+      isReevaluation: false,
+    });
+    setLocalTestPersona('admin');
 
     render(
       <MemoryRouter>
@@ -262,12 +277,27 @@ describe('Section 69: Manual Score Override, Detailed CSV Exports & Re-evaluatio
     expect(headersFin).toContain('Dr. Reviewer Judge — Total');
   });
 
-  it('reveals re-evaluated previous score versions read-only when Show Previous Versions is toggled while keeping final version as official score', async () => {
+  it('cycles re-evaluated score versions in place via clickable FINAL chip while keeping final version as official score', async () => {
     const rubric = localSandbox.fetchActiveRubric('ev-kriti', 'prelims')!;
     const criteria = rubric.judging_criteria!;
+
+    // Make prof-judge complete (3/3) so rankings include prof-judge
+    setLocalTestPersona('judge');
+    localSandbox.submitJudgeEvaluation({
+      submissionId: 'sub-k2',
+      drafts: Object.fromEntries(
+        criteria.map((c) => [
+          c.id,
+          c.criterion_type === 'numeric_scale' ? { score_numeric: 8 } : { score_label: 'Accept' },
+        ]),
+      ),
+      isReevaluation: false,
+    });
+    setLocalTestPersona('admin');
+
     const subs = localSandbox.fetchTeamHeadQueue('ev-kriti', 'prelims');
-    const targetSub = subs.find((s) => s.evaluations.length > 0)!;
-    const origEval = targetSub.evaluations[0];
+    const targetSub = subs.find((s) => s.submission_id === 'sub-k1')!;
+    const origEval = targetSub.evaluations.find((e) => e.judge_profile_id === 'prof-judge')!;
 
     // Create v2 via adminEditEvaluation so v1 becomes is_active=false and v2 is active final
     const v2Drafts = Object.fromEntries(
@@ -286,34 +316,37 @@ describe('Section 69: Manual Score Override, Detailed CSV Exports & Re-evaluatio
       reason: 'Calibration adjustment after moderation',
     });
 
-    // ViewScoresTable: OFF by default shows only v2, toggling ON reveals v1 Superseded audit row
+    // ViewScoresTable: select prof-judge -> FINAL button on v2 cycles to v1 · Audit and back to FINAL
     const viewScores = render(
       <MemoryRouter>
         <ViewScoresTable />
       </MemoryRouter>,
     );
 
-    expect((await screen.findAllByText(/v2/i)).length).toBeGreaterThanOrEqual(1);
-    expect(screen.queryByText('Superseded')).toBeNull();
+    expect((await screen.findAllByText(/Average \(1 Judge\)/i)).length).toBeGreaterThanOrEqual(1);
+    const judgeSelect = screen.getByLabelText('Filter by Judge');
+    fireEvent.change(judgeSelect, { target: { value: 'prof-judge' } });
 
-    fireEvent.click(screen.getByRole('button', { name: /Show Previous Versions/i }));
-    expect((await screen.findAllByText('Superseded')).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText(/\(v1\)/i).length).toBeGreaterThanOrEqual(1);
+    const finalBtn = await screen.findByRole('button', { name: 'FINAL' });
+    fireEvent.click(finalBtn);
+    expect(await screen.findByRole('button', { name: /v1 · Audit/i })).toBeInTheDocument();
 
-    // Rankings still strictly equal v2 final score across the board
+    fireEvent.click(screen.getByRole('button', { name: /v1 · Audit/i }));
+    expect(await screen.findByRole('button', { name: 'FINAL' })).toBeInTheDocument();
+
+    // Rankings still strictly use v2 final score
     const rankingsAfter = localSandbox.fetchEventRankings('ev-kriti', 'prelims');
     const rankedTarget = rankingsAfter.find((r) => r.submission_id === targetSub.submission_id)!;
-    expect(rankedTarget.evaluations_count).toBeGreaterThanOrEqual(1);
+    expect(rankedTarget.evaluations_count).toBe(1);
+    expect(rankedTarget.avg_weighted_score).toBe(expectedV2Total);
     viewScores.unmount();
 
-    // AdminScoreEditor: superseded v1 row is strictly Audit Only (cannot be edited), v2 keeps Edit Score button
+    // AdminScoreEditor: in-row v2 · FINAL button cycles to v1 · Audit (Audit Preview), then back
     render(<AdminScoreEditor />);
-    expect((await screen.findAllByText(/v2 · Final/i)).length).toBeGreaterThanOrEqual(1);
-    expect(screen.queryByText('Audit Only')).toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: /Show Previous Versions/i }));
-    expect((await screen.findAllByText(/v1 · Superseded/i)).length).toBeGreaterThanOrEqual(1);
-    expect((await screen.findAllByText('Audit Only')).length).toBeGreaterThanOrEqual(1);
-    expect(expectedV2Total).toBeGreaterThan(0);
+    const editorFinalBtn = (await screen.findAllByRole('button', { name: /v2 · FINAL/i }))[0];
+    expect(editorFinalBtn).toBeInTheDocument();
+    fireEvent.click(editorFinalBtn);
+    expect(await screen.findByRole('button', { name: /v1 · Audit/i })).toBeInTheDocument();
+    expect(screen.getByText('Audit Preview')).toBeInTheDocument();
   });
 });

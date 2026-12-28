@@ -4,6 +4,10 @@ import {
   RankingRow,
   TeamHeadSubmissionItem,
 } from '../types/domain';
+import {
+  computeJudgeCompletionSummary,
+  getEffectiveCriterionNumeric,
+} from './scoreAggregation';
 
 export interface RankingExportResult {
   headers: string[];
@@ -28,29 +32,20 @@ export function buildRankingExportTable(params: {
   } = params;
 
   const targetRows = finalistsOnly ? rows.filter((r) => r.is_finalist) : rows;
-  const excludedJudgeIds = new Set(
-    judgeStats.filter((j) => j.is_excluded).map((j) => j.judge_profile_id),
-  );
+  const judgeCompletion = computeJudgeCompletionSummary(teamHeadItems, judgeStats);
+  const eligibleJudgeIds = judgeCompletion.eligibleJudgeIds;
 
-  // Build map of submissionId -> (judgeProfileId -> active evaluation)
+  // Build map of submissionId -> TeamHeadSubmissionItem
   const teamHeadBySubmission = new Map<string, TeamHeadSubmissionItem>();
   for (const item of teamHeadItems) {
     teamHeadBySubmission.set(item.submission_id, item);
   }
 
-  // Collect all non-excluded judges who appear in judgeStats or active evaluations
+  // Collect all complete & non-excluded judges
   const judgeNameMap = new Map<string, string>();
-  for (const stat of judgeStats) {
-    if (!stat.is_excluded) {
-      judgeNameMap.set(stat.judge_profile_id, stat.judge_name);
-    }
-  }
-  for (const item of teamHeadItems) {
-    for (const ev of item.evaluations) {
-      if (ev.is_active === false || excludedJudgeIds.has(ev.judge_profile_id)) continue;
-      if (!judgeNameMap.has(ev.judge_profile_id)) {
-        judgeNameMap.set(ev.judge_profile_id, ev.judge_name);
-      }
+  for (const [jpId, rec] of judgeCompletion.judgesById.entries()) {
+    if (rec.is_eligible_for_average) {
+      judgeNameMap.set(jpId, rec.judge_name);
     }
   }
 
@@ -95,14 +90,21 @@ export function buildRankingExportTable(params: {
   const csvRows: unknown[][] = targetRows.map((r) => {
     const subItem = teamHeadBySubmission.get(r.submission_id);
     const activeEvals = (subItem?.evaluations ?? []).filter(
-      (ev) => ev.is_active !== false && !excludedJudgeIds.has(ev.judge_profile_id),
+      (ev) => ev.is_active !== false && eligibleJudgeIds.has(ev.judge_profile_id),
     );
     const evalByJudge = new Map(activeEvals.map((ev) => [ev.judge_profile_id, ev]));
 
     const criterionAvgCells = criteria.map((c) => {
       const numericVals = activeEvals
-        .map((ev) => ev.scores.find((s) => s.criterion_id === c.id)?.score_numeric)
-        .filter((v): v is number => typeof v === 'number' && !Number.isNaN(v));
+        .map((ev) => {
+          const m = ev.scores.find((s) => s.criterion_id === c.id);
+          return getEffectiveCriterionNumeric(
+            m?.score_numeric,
+            Number(c.weight),
+            Boolean(ev.is_manual_override),
+          );
+        })
+        .filter((v): v is number => v !== null);
       if (numericVals.length > 0) {
         const mean = numericVals.reduce((acc, v) => acc + v, 0) / numericVals.length;
         return Number(mean.toFixed(2));

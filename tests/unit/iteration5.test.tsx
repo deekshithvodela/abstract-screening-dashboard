@@ -163,26 +163,40 @@ describe('Iteration 5: Partial Judge Exclusion, Admin Judge Filter, Title Deep L
     expect(meeraBefore.is_complete).toBe(false);
     expect(meeraBefore.is_excluded).toBe(false);
 
+    // Complete prof-judge (score sub-k2 -> 3/3) so prof-judge is complete while prof-judge2 stays partial (1/3)
+    const rubric = localSandbox.fetchActiveRubric('ev-kriti', 'prelims')!;
+    setLocalTestPersona('judge');
+    localSandbox.submitJudgeEvaluation({
+      submissionId: 'sub-k2',
+      drafts: Object.fromEntries(
+        rubric.judging_criteria!.map((c) => [
+          c.id,
+          c.criterion_type === 'numeric_scale' ? { score_numeric: 8 } : { score_label: 'Accept' },
+        ]),
+      ),
+      isReevaluation: false,
+    });
+    setLocalTestPersona('admin');
+
+    // Only complete judge (prof-judge) enters rankings; partial judge prof-judge2 (24) is excluded
     const rankingsBefore = localSandbox.fetchEventRankings('ev-kriti', 'prelims');
     const k1Before = rankingsBefore.find((r) => r.submission_id === 'sub-k1')!;
-    expect(k1Before.evaluations_count).toBe(2);
-    expect(k1Before.avg_weighted_score).toBe(30); // (36 + 24) / 2
+    expect(k1Before.evaluations_count).toBe(1);
+    expect(k1Before.avg_weighted_score).toBe(36);
 
-    // Exclude partial judge Dr. Meera Nair
+    // Admin excluding complete judge prof-judge drops rankings evaluations_count to 0
     localSandbox.setRankingJudgeExclusion({
       eventId: 'ev-kriti',
       round: 'prelims',
-      judgeProfileId: 'prof-judge2',
+      judgeProfileId: 'prof-judge',
       excluded: true,
     });
 
     const rankingsAfter = localSandbox.fetchEventRankings('ev-kriti', 'prelims');
     const k1After = rankingsAfter.find((r) => r.submission_id === 'sub-k1')!;
-    expect(k1After.evaluations_count).toBe(1);
-    expect(k1After.avg_weighted_score).toBe(36);
-    expect(k1After.rank_position).toBe(1);
+    expect(k1After.evaluations_count).toBe(0);
 
-    // Reset includes all judges again
+    // Reset includes complete judge again
     const cleared = localSandbox.bulkExcludeIncompleteJudges({
       eventId: 'ev-kriti',
       round: 'prelims',
@@ -192,10 +206,10 @@ describe('Iteration 5: Partial Judge Exclusion, Admin Judge Filter, Title Deep L
     expect(
       localSandbox.fetchEventRankings('ev-kriti', 'prelims').find((r) => r.submission_id === 'sub-k1')!
         .evaluations_count,
-    ).toBe(2);
+    ).toBe(1);
   });
 
-  it('filters Admin View Scores by judge dropdown and deep-links title clicks into Screening Workspace', async () => {
+  it('shows All Judges consolidated average view by default and filters Admin View Scores by judge dropdown', async () => {
     activeAuthMock = MOCK_ADMIN_AUTH;
 
     render(
@@ -207,8 +221,9 @@ describe('Iteration 5: Partial Judge Exclusion, Admin Judge Filter, Title Deep L
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText(/Dr\. Reviewer Judge \(v1\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/Dr\. Meera Nair \(v1\)/i)).toBeInTheDocument();
+    // Default "All Judges" displays consolidated 1-row average across complete judges (sorted contributor names)
+    expect(await screen.findByText(/Average \(2 Judges\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Dr\. Meera Nair, Dr\. Reviewer Judge/i)).toBeInTheDocument();
 
     const judgeSelect = screen.getByLabelText('Filter by Judge');
     fireEvent.change(judgeSelect, { target: { value: 'prof-judge2' } });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { History, Pencil, Search, X } from 'lucide-react';
+import { Pencil, Search, X } from 'lucide-react';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useDialogA11y } from '../../hooks/useDialogA11y';
 import { useEventContext } from '../../hooks/useEventContext';
@@ -16,9 +16,13 @@ import {
   validateRubricDraft,
 } from '../../utils/scoring';
 
+type EvalVersionItem = TeamHeadSubmissionItem['evaluations'][number];
+
 type EditableEvalRow = {
+  groupKey: string;
   submission: TeamHeadSubmissionItem;
-  evaluation: TeamHeadSubmissionItem['evaluations'][number];
+  finalEvaluation: EvalVersionItem;
+  versions: EvalVersionItem[];
 };
 
 export function AdminScoreEditor() {
@@ -30,11 +34,14 @@ export function AdminScoreEditor() {
   const [search, setSearch] = useState('');
   const [judgeFilter, setJudgeFilter] = useState<string>('all');
   const [editedOnly, setEditedOnly] = useState(false);
-  const [showPreviousVersions, setShowPreviousVersions] = useState(false);
+  const [previewVersionIdxByKey, setPreviewVersionIdxByKey] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
-  const [editing, setEditing] = useState<EditableEvalRow | null>(null);
+  const [editing, setEditing] = useState<{
+    submission: TeamHeadSubmissionItem;
+    evaluation: EvalVersionItem;
+  } | null>(null);
   const [drafts, setDrafts] = useState<Record<string, CriterionDraftValue>>({});
   const [overallComment, setOverallComment] = useState('');
   const [reason, setReason] = useState('');
@@ -64,7 +71,7 @@ export function AdminScoreEditor() {
 
   const judgeNames = useMemo(
     () =>
-      Array.from(new Set(rows.map((r) => r.evaluation.judge_name))).sort((a, b) =>
+      Array.from(new Set(rows.map((r) => r.finalEvaluation.judge_name))).sort((a, b) =>
         a.localeCompare(b),
       ),
     [rows],
@@ -73,15 +80,15 @@ export function AdminScoreEditor() {
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rows.filter((row) => {
-      if (judgeFilter !== 'all' && row.evaluation.judge_name !== judgeFilter) return false;
-      if (editedOnly && row.evaluation.version_number <= 1) return false;
+      if (judgeFilter !== 'all' && row.finalEvaluation.judge_name !== judgeFilter) return false;
+      if (editedOnly && row.finalEvaluation.version_number <= 1) return false;
       if (!q) return true;
       return (
         (row.submission.blind_code ?? '').toLowerCase().includes(q) ||
         row.submission.participant_name.toLowerCase().includes(q) ||
         row.submission.title.toLowerCase().includes(q) ||
         (row.submission.department ?? '').toLowerCase().includes(q) ||
-        row.evaluation.judge_name.toLowerCase().includes(q)
+        row.finalEvaluation.judge_name.toLowerCase().includes(q)
       );
     });
   }, [rows, judgeFilter, editedOnly, search]);
@@ -94,31 +101,58 @@ export function AdminScoreEditor() {
       const [rv, subs] = await Promise.all([
         fetchActiveRubric(eventId, round),
         fetchTeamHeadQueue(eventId, round, {
-          includeScoreHistory: showPreviousVersions,
+          includeScoreHistory: true,
         }),
       ]);
       setRubric(rv);
-      const flattened: EditableEvalRow[] = [];
+      const grouped: EditableEvalRow[] = [];
       for (const s of subs) {
+        const byJudge = new Map<string, EvalVersionItem[]>();
         for (const ev of s.evaluations) {
-          flattened.push({ submission: s, evaluation: ev });
+          const list = byJudge.get(ev.judge_profile_id) ?? [];
+          list.push(ev);
+          byJudge.set(ev.judge_profile_id, list);
+        }
+        for (const [jpId, list] of byJudge.entries()) {
+          const versions = [...list].sort(
+            (a, b) =>
+              Number(b.is_active !== false) - Number(a.is_active !== false) ||
+              b.version_number - a.version_number,
+          );
+          const finalEvaluation =
+            versions.find((v) => v.is_active !== false) ?? versions[0];
+          grouped.push({
+            groupKey: `${s.submission_id}::${jpId}`,
+            submission: s,
+            finalEvaluation,
+            versions,
+          });
         }
       }
-      setRows(flattened);
+      setRows(grouped);
+      setPreviewVersionIdxByKey({});
     } catch (err) {
       setMsg({ text: err instanceof Error ? err.message : 'Failed loading evaluations', type: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [eventId, round, showPreviousVersions]);
+  }, [eventId, round]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
+  const cycleGroupVersion = (row: EditableEvalRow) => {
+    if (row.versions.length <= 1) return;
+    setPreviewVersionIdxByKey((prev) => ({
+      ...prev,
+      [row.groupKey]: ((prev[row.groupKey] ?? 0) + 1) % row.versions.length,
+    }));
+  };
+
   const openEditor = (row: EditableEvalRow) => {
     const initial: Record<string, CriterionDraftValue> = {};
-    for (const sc of row.evaluation.scores) {
+    for (const sc of row.finalEvaluation.scores) {
       initial[sc.criterion_id] = {
         score_numeric: sc.score_numeric,
         score_label: sc.score_label,
@@ -126,9 +160,9 @@ export function AdminScoreEditor() {
       };
     }
     setDrafts(initial);
-    setOverallComment(row.evaluation.overall_comment ?? '');
+    setOverallComment(row.finalEvaluation.overall_comment ?? '');
     setReason('');
-    setEditing(row);
+    setEditing({ submission: row.submission, evaluation: row.finalEvaluation });
   };
 
   const criteria = rubric?.judging_criteria ?? [];
@@ -251,17 +285,6 @@ export function AdminScoreEditor() {
           >
             Audited Overrides (v2+)
           </button>
-
-          <button
-            type="button"
-            aria-pressed={showPreviousVersions}
-            className={`plasma-filter-pill ${showPreviousVersions ? 'active' : ''}`}
-            onClick={() => setShowPreviousVersions((v) => !v)}
-            title="Show superseded earlier re-evaluation versions read-only alongside final active scores"
-          >
-            <History size={13} aria-hidden="true" style={{ marginRight: '4px', verticalAlign: '-2px' }} />
-            Show Previous Versions
-          </button>
         </div>
 
         <div style={{ position: 'relative', width: 'min(100%, 280px)', flex: '1 1 200px' }}>
@@ -328,11 +351,14 @@ export function AdminScoreEditor() {
             </thead>
             <tbody>
               {filteredRows.map((row) => {
-                const isSuperseded = row.evaluation.is_active === false;
+                const idx = previewVersionIdxByKey[row.groupKey] ?? 0;
+                const displayedEval = row.versions[idx] ?? row.finalEvaluation;
+                const isViewingFinal = displayedEval.is_active !== false;
+                const hasMultiple = row.versions.length > 1;
                 return (
                   <tr
-                    key={row.evaluation.evaluation_id}
-                    style={isSuperseded ? { opacity: 0.7 } : undefined}
+                    key={row.groupKey}
+                    style={!isViewingFinal ? { opacity: 0.78 } : undefined}
                   >
                     <td>
                       <span className="plasma-code-chip">{row.submission.blind_code}</span>
@@ -345,8 +371,8 @@ export function AdminScoreEditor() {
                       </div>
                     </td>
                     <td>
-                      {row.evaluation.judge_name}
-                      {row.evaluation.is_manual_override && (
+                      {displayedEval.judge_name}
+                      {displayedEval.is_manual_override && (
                         <span
                           className="status-badge info"
                           style={{ marginLeft: '6px', fontSize: '10.5px' }}
@@ -356,7 +382,7 @@ export function AdminScoreEditor() {
                       )}
                     </td>
                     {criteria.map((c) => {
-                      const m = row.evaluation.scores.find((s) => s.criterion_id === c.id);
+                      const m = displayedEval.scores.find((s) => s.criterion_id === c.id);
                       return (
                         <td key={c.id} className="col-score">
                           {m?.score_label ?? m?.score_numeric ?? '—'}
@@ -364,24 +390,34 @@ export function AdminScoreEditor() {
                       );
                     })}
                     <td className="col-score">
-                      <strong>{row.evaluation.total_weighted_score}</strong>
+                      <strong>{displayedEval.total_weighted_score}</strong>
                     </td>
                     <td>
-                      {isSuperseded ? (
-                        <span className="status-badge neutral">
-                          v{row.evaluation.version_number} · Superseded
-                        </span>
-                      ) : (
-                        <span
-                          className={`status-badge ${row.evaluation.version_number > 1 ? 'warning' : 'neutral'}`}
+                      {hasMultiple ? (
+                        <button
+                          type="button"
+                          onClick={() => cycleGroupVersion(row)}
+                          className={`status-badge ${isViewingFinal ? 'info' : 'warning'}`}
+                          style={{ cursor: 'pointer', border: '1px solid currentColor' }}
+                          title={
+                            isViewingFinal
+                              ? `Click to cycle through ${row.versions.length} score versions`
+                              : 'Click to cycle score versions or return to FINAL'
+                          }
                         >
-                          v{row.evaluation.version_number} · Final
+                          {isViewingFinal
+                            ? `v${displayedEval.version_number} · FINAL`
+                            : `v${displayedEval.version_number} · Audit`}
+                        </button>
+                      ) : (
+                        <span className="status-badge neutral">
+                          v{displayedEval.version_number}
                         </span>
                       )}
                     </td>
                     <td className="col-actions">
-                      {isSuperseded ? (
-                        <span className="status-badge neutral">Audit Only</span>
+                      {!isViewingFinal ? (
+                        <span className="status-badge neutral">Audit Preview</span>
                       ) : (
                         <button
                           type="button"
@@ -475,7 +511,12 @@ export function AdminScoreEditor() {
                   >
                     <label
                       className="field-label"
-                      htmlFor={c.criterion_type !== 'binary_decision' ? inputId : undefined}
+                      htmlFor={
+                        c.criterion_type !== 'binary_decision' ||
+                        editing.evaluation.is_manual_override
+                          ? inputId
+                          : undefined
+                      }
                     >
                       {c.name}{' '}
                       {editing.evaluation.is_manual_override

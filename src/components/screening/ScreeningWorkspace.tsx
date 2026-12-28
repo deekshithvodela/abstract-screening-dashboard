@@ -12,18 +12,24 @@ import {
   submitJudgeEvaluation,
   warmScreeningPreviews,
 } from '../../services/evaluationService';
+import { fetchRankingJudgeStats } from '../../services/rankingService';
 import {
   clearScreeningMediaCache,
   prefetchScreeningMediaQueue,
 } from '../../utils/screeningMediaCache';
 import {
   JudgeSubmissionItem,
+  RankingJudgeStat,
   RubricVersion,
   TeamHeadDriveFolder,
   TeamHeadSubmissionItem,
 } from '../../types/domain';
 import { buildDriveFolderUrl } from '../../utils/driveUrl';
 import { CriterionDraftValue } from '../../utils/scoring';
+import {
+  computeJudgeCompletionSummary,
+  computeSubmissionAverageSummary,
+} from '../../utils/scoreAggregation';
 import { DriveEmbedViewer } from './DriveEmbedViewer';
 import { RubricPanel } from './RubricPanel';
 import { StructuredCopyReader } from './StructuredCopyReader';
@@ -85,6 +91,7 @@ export function ScreeningWorkspace() {
 
   const [judgeQueue, setJudgeQueue] = useState<JudgeSubmissionItem[]>([]);
   const [teamHeadQueue, setTeamHeadQueue] = useState<TeamHeadSubmissionItem[]>([]);
+  const [teamHeadJudgeStats, setTeamHeadJudgeStats] = useState<RankingJudgeStat[]>([]);
   const [teamHeadDriveFolders, setTeamHeadDriveFolders] = useState<TeamHeadDriveFolder[]>([]);
   const [rubric, setRubric] = useState<RubricVersion | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -145,13 +152,16 @@ export function ScreeningWorkspace() {
       const effectiveMode =
         viewMode === 'judge' && canJudgeEvent ? 'judge' : canOversightEvent ? 'team_head' : 'judge';
 
-      const [activeRubric, items, driveFolders] = await Promise.all([
+      const [activeRubric, items, driveFolders, jStats] = await Promise.all([
         fetchActiveRubric(selectedEvent.id, selectedRound),
         effectiveMode === 'judge'
           ? fetchJudgeQueue(selectedEvent.id, selectedRound)
           : fetchTeamHeadQueue(selectedEvent.id, selectedRound),
         effectiveMode === 'team_head'
           ? fetchTeamHeadDriveFolders(selectedEvent.id, selectedRound)
+          : Promise.resolve([]),
+        effectiveMode === 'team_head'
+          ? fetchRankingJudgeStats(selectedEvent.id, selectedRound).catch(() => [])
           : Promise.resolve([]),
       ]);
 
@@ -160,6 +170,7 @@ export function ScreeningWorkspace() {
         const q = (items as JudgeSubmissionItem[]).filter((i) => i.status !== 'archived');
         setJudgeQueue(q);
         setTeamHeadQueue([]);
+        setTeamHeadJudgeStats([]);
         setTeamHeadDriveFolders([]);
 
         const savedId = resumeStorageKey ? localStorage.getItem(resumeStorageKey) : null;
@@ -184,6 +195,7 @@ export function ScreeningWorkspace() {
       } else {
         const tq = (items as TeamHeadSubmissionItem[]).filter((i) => i.status !== 'archived');
         setTeamHeadQueue(tq);
+        setTeamHeadJudgeStats(jStats as RankingJudgeStat[]);
         setJudgeQueue([]);
         setTeamHeadDriveFolders(driveFolders);
         const targetSubId = searchParams.get('submissionId');
@@ -214,6 +226,26 @@ export function ScreeningWorkspace() {
   const safeIndex = activeList.length > 0 ? Math.min(currentIndex, activeList.length - 1) : 0;
   const currentItem = activeList[safeIndex] ?? null;
   const showSidebar = viewMode === 'team_head' && (isTeamHead || isAdmin);
+  const oversightJudgeCompletion = useMemo(
+    () => computeJudgeCompletionSummary(teamHeadQueue, teamHeadJudgeStats),
+    [teamHeadQueue, teamHeadJudgeStats],
+  );
+  const currentOversightSummary = useMemo(() => {
+    if (!currentItem || !('evaluations' in currentItem)) return null;
+    return computeSubmissionAverageSummary(
+      currentItem,
+      rubric?.judging_criteria ?? [],
+      oversightJudgeCompletion.eligibleJudgeIds,
+    );
+  }, [currentItem, rubric?.judging_criteria, oversightJudgeCompletion.eligibleJudgeIds]);
+  const hiddenPartialCount =
+    currentItem && 'evaluations' in currentItem
+      ? currentItem.evaluations.filter(
+          (ev) =>
+            ev.is_active !== false &&
+            !oversightJudgeCompletion.eligibleJudgeIds.has(ev.judge_profile_id),
+        ).length
+      : 0;
 
   useEffect(() => {
     setPreviewFileSlot('primary');
@@ -1008,62 +1040,82 @@ export function ScreeningWorkspace() {
           ) : (
             <aside className="details-panel">
               <div className="section-header" style={{ marginBottom: '12px' }}>
-                <span>Evaluation Overview</span>
+                <div>
+                  <span>Evaluation Overview</span>
+                  {currentOversightSummary?.averageTotal !== null &&
+                    currentOversightSummary?.averageTotal !== undefined && (
+                      <div style={{ fontSize: '11.5px', color: 'var(--primary)', fontWeight: 700 }}>
+                        Complete Judges Avg: {currentOversightSummary.averageTotal}
+                      </div>
+                    )}
+                </div>
                 <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
                   Read-Only
                 </span>
               </div>
               <div className="rubric-scroll">
-                {('evaluations' in currentItem ? currentItem.evaluations : []).length === 0 ? (
-                  <div className="alert warning">No judge evaluations submitted yet.</div>
+                {(currentOversightSummary?.eligibleEvals ?? []).length === 0 ? (
+                  <div className="alert warning">
+                    {hiddenPartialCount > 0
+                      ? `Waiting for complete judge evaluations (${hiddenPartialCount} partial or excluded judge score(s) omitted until all submissions are scored).`
+                      : 'No completed judge evaluations submitted yet.'}
+                  </div>
                 ) : (
-                  ('evaluations' in currentItem ? currentItem.evaluations : []).map((ev) => (
-                    <div
-                      key={ev.evaluation_id}
-                      style={{
-                        border: '1px solid var(--border)',
-                        borderRadius: '6px',
-                        padding: '12px',
-                        marginBottom: '10px',
-                      }}
-                    >
+                  <>
+                    {(currentOversightSummary?.eligibleEvals ?? []).map((ev) => (
                       <div
+                        key={ev.evaluation_id}
                         style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          marginBottom: '8px',
+                          border: '1px solid var(--border)',
+                          borderRadius: '6px',
+                          padding: '12px',
+                          marginBottom: '10px',
                         }}
                       >
-                        <strong style={{ fontSize: '13px' }}>{ev.judge_name}</strong>
-                        <span className="status-badge completed">
-                          Total: {ev.total_weighted_score}
-                        </span>
-                      </div>
-                      {(rubric?.judging_criteria ?? []).map((c) => {
-                        const match = ev.scores.find((s) => s.criterion_id === c.id);
-                        return (
-                          <div
-                            key={c.id}
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              fontSize: '12px',
-                              padding: '3px 0',
-                              borderBottom: '1px dashed var(--border-hairline)',
-                            }}
-                          >
-                            <span>{c.name}</span>
-                            <strong>{match?.score_label ?? match?.score_numeric ?? '—'}</strong>
-                          </div>
-                        );
-                      })}
-                      {ev.overall_comment && (
-                        <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '6px' }}>
-                          Note: {ev.overall_comment}
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            marginBottom: '8px',
+                          }}
+                        >
+                          <strong style={{ fontSize: '13px' }}>{ev.judge_name}</strong>
+                          <span className="status-badge completed">
+                            Total: {ev.total_weighted_score}
+                          </span>
                         </div>
-                      )}
-                    </div>
-                  ))
+                        {(rubric?.judging_criteria ?? []).map((c) => {
+                          const match = ev.scores.find((s) => s.criterion_id === c.id);
+                          return (
+                            <div
+                              key={c.id}
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                fontSize: '12px',
+                                padding: '3px 0',
+                                borderBottom: '1px dashed var(--border-hairline)',
+                              }}
+                            >
+                              <span>{c.name}</span>
+                              <strong>{match?.score_label ?? match?.score_numeric ?? '—'}</strong>
+                            </div>
+                          );
+                        })}
+                        {ev.overall_comment && (
+                          <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '6px' }}>
+                            Note: {ev.overall_comment}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    {hiddenPartialCount > 0 && (
+                      <div className="alert info" style={{ fontSize: '11.5px', padding: '8px 10px' }}>
+                        +{hiddenPartialCount} partial or excluded judge score(s) hidden until judge
+                        completes all submissions.
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
               <div style={{ fontSize: '12px', color: 'var(--text-muted)', textAlign: 'center' }}>
