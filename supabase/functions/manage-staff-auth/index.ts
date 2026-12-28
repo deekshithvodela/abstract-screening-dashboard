@@ -18,6 +18,7 @@ interface BatchAccountInput {
 interface RoleAssignmentInput {
   eventId: string;
   role: 'team_head' | 'judge';
+  allowManualScoreEntry?: boolean;
 }
 
 interface ManageStaffAuthBody {
@@ -228,6 +229,7 @@ Deno.serve(async (req) => {
                 profile_id: insertedProfile.id,
                 event_id: a.eventId,
                 role: a.role,
+                allow_manual_score_entry: a.role === 'judge' ? Boolean(a.allowManualScoreEntry) : false,
                 is_active: true,
                 assigned_by: profile.id,
               }));

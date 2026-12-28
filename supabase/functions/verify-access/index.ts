@@ -12,7 +12,7 @@ Deno.serve(async (req) => {
     const [{ data: roles }, { data: registrations }] = await Promise.all([
       adminClient
         .from('event_roles')
-        .select('id, event_id, role, is_active, events(*)')
+        .select('id, event_id, role, allow_manual_score_entry, is_active, events(*)')
         .eq('profile_id', profile.id)
         .eq('is_active', true),
       adminClient

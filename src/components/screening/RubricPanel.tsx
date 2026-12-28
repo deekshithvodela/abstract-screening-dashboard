@@ -14,6 +14,7 @@ interface RubricPanelProps {
   criteria: JudgingCriterion[];
   allowReevaluation: boolean;
   readOnlyOversight?: boolean;
+  manualOverrideEnabled?: boolean;
   existingEvaluationId: string | null;
   existingScores: Array<{
     criterion_id: string;
@@ -28,6 +29,7 @@ interface RubricPanelProps {
     drafts: Record<string, CriterionDraftValue>;
     overallComment: string;
     isReevaluation: boolean;
+    manualOverride?: boolean;
   }) => Promise<void>;
 }
 
@@ -37,6 +39,7 @@ export function RubricPanel({
   criteria,
   allowReevaluation,
   readOnlyOversight = false,
+  manualOverrideEnabled = false,
   existingEvaluationId,
   existingScores,
   existingOverallComment,
@@ -78,9 +81,11 @@ export function RubricPanel({
   ]);
 
   const isLockedEvaluated = Boolean(existingEvaluationId) && !isReevalMode;
-  const weightedTotal = computeWeightedTotal(criteria, drafts);
+  const weightedTotal = computeWeightedTotal(criteria, drafts, {
+    manualOverride: manualOverrideEnabled,
+  });
 
-  const setNumericScore = (criterionId: string, val: number) => {
+  const setNumericScore = (criterionId: string, val: number | null) => {
     if (isLockedEvaluated || readOnlyOversight) return;
     setDrafts((prev) => ({
       ...prev,
@@ -105,7 +110,9 @@ export function RubricPanel({
   };
 
   const handleSubmit = async () => {
-    const err = validateRubricDraft(criteria, drafts);
+    const err = validateRubricDraft(criteria, drafts, {
+      manualOverride: manualOverrideEnabled,
+    });
     if (err) {
       setMessage({ text: err, type: 'error' });
       return;
@@ -118,6 +125,7 @@ export function RubricPanel({
         drafts,
         overallComment,
         isReevaluation: Boolean(existingEvaluationId),
+        manualOverride: manualOverrideEnabled,
       });
       setIsReevalMode(false);
       setMessage({ text: 'Scores saved! Moving to next submission...', type: 'success' });
@@ -144,6 +152,13 @@ export function RubricPanel({
         <StatusBadge status={existingEvaluationId ? 'completed' : 'pending'} />
       </div>
 
+      {manualOverrideEnabled && (
+        <div className="alert info" style={{ marginBottom: '12px', fontSize: '12px' }}>
+          <strong>Manual Score Entry Enabled:</strong> Enter numeric scores directly (no buttons or
+          weightage multiplier — e.g. enter 39 for a 39 total).
+        </div>
+      )}
+
       {message && (
         <div
           className={`alert ${message.type}`}
@@ -166,7 +181,11 @@ export function RubricPanel({
             const min = Math.floor(Number(c.min_score));
             const max = Math.floor(Number(c.max_score));
             const discreteRange = max - min + 1;
-            const useButtonGrid = c.criterion_type === 'numeric_scale' && discreteRange >= 2 && discreteRange <= 10;
+            const useButtonGrid =
+              !manualOverrideEnabled &&
+              c.criterion_type === 'numeric_scale' &&
+              discreteRange >= 2 &&
+              discreteRange <= 10;
             const labelId = `rubric-crit-label-${c.id}`;
             const scoreInputId = `rubric-crit-score-${c.id}`;
             const commentInputId = `rubric-crit-comment-${c.id}`;
@@ -188,12 +207,18 @@ export function RubricPanel({
                     htmlFor={!useButtonGrid && c.criterion_type !== 'binary_decision' ? scoreInputId : undefined}
                     style={{ fontSize: '13px', fontWeight: 600 }}
                   >
-                    {c.name} {c.is_mandatory ? '*' : ''}
+                    {c.name} {!manualOverrideEnabled && c.is_mandatory ? '*' : ''}
                   </label>
-                  {Number(c.weight) !== 1 && (
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                      ×{c.weight}
+                  {manualOverrideEnabled ? (
+                    <span style={{ fontSize: '11px', color: 'var(--primary)', fontWeight: 600 }}>
+                      Direct score
                     </span>
+                  ) : (
+                    Number(c.weight) !== 1 && (
+                      <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                        ×{c.weight}
+                      </span>
+                    )
                   )}
                 </div>
 
@@ -203,7 +228,7 @@ export function RubricPanel({
                   </p>
                 )}
 
-                {c.criterion_type === 'binary_decision' ? (
+                {c.criterion_type === 'binary_decision' && !manualOverrideEnabled ? (
                   <div className="score-buttons-binary">
                     {(['Accept', 'Reject'] as const).map((opt) => (
                       <button
@@ -239,20 +264,35 @@ export function RubricPanel({
                     id={scoreInputId}
                     type="number"
                     className="input"
-                    min={c.min_score}
-                    max={c.max_score}
-                    step="0.5"
+                    aria-label={
+                      manualOverrideEnabled
+                        ? `${c.name} manual score`
+                        : `${c.name} score`
+                    }
+                    min={manualOverrideEnabled ? 0 : c.min_score}
+                    max={manualOverrideEnabled ? undefined : c.max_score}
+                    step="any"
                     disabled={isLockedEvaluated || readOnlyOversight}
                     value={current?.score_numeric ?? ''}
                     onChange={(e) => {
-                      const num = e.target.value === '' ? null : Number(e.target.value);
-                      if (num !== null) setNumericScore(c.id, num);
+                      const raw = e.target.value;
+                      if (raw === '') {
+                        setNumericScore(c.id, null);
+                        return;
+                      }
+                      const num = Number(raw);
+                      if (!Number.isNaN(num)) setNumericScore(c.id, num);
                     }}
-                    placeholder={`Score (${c.min_score}–${c.max_score})`}
+                    placeholder={
+                      manualOverrideEnabled
+                        ? 'Enter manual score (unweighted)...'
+                        : `Score (${c.min_score}–${c.max_score})`
+                    }
                   />
                 )}
 
-                {(c.comment_required || (!readOnlyOversight && !isLockedEvaluated)) && (
+                {((!manualOverrideEnabled && c.comment_required) ||
+                  (!readOnlyOversight && !isLockedEvaluated)) && (
                   <input
                     id={commentInputId}
                     type="text"
@@ -260,7 +300,11 @@ export function RubricPanel({
                     aria-label={`${c.name} note`}
                     style={{ marginTop: '8px', fontSize: '12px', padding: '6px 8px' }}
                     disabled={isLockedEvaluated || readOnlyOversight}
-                    placeholder={c.comment_required ? 'Comment required...' : 'Optional criterion note...'}
+                    placeholder={
+                      !manualOverrideEnabled && c.comment_required
+                        ? 'Comment required...'
+                        : 'Optional criterion note...'
+                    }
                     value={current?.comment ?? ''}
                     onChange={(e) => setCriterionComment(c.id, e.target.value)}
                   />

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, RotateCcw } from 'lucide-react';
+import { Download, History, RotateCcw } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useEventContext } from '../../hooks/useEventContext';
@@ -32,6 +32,7 @@ export function ViewScoresTable() {
   const [statusFilter, setStatusFilter] = useState<'all' | 'evaluated' | 'pending'>('all');
   const [judgeFilter, setJudgeFilter] = useState<string>('all');
   const [sortAsc, setSortAsc] = useState(false);
+  const [showPreviousVersions, setShowPreviousVersions] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -53,11 +54,15 @@ export function ViewScoresTable() {
       setRubric(rv);
 
       if (canSeeIdentities) {
-        const items = await fetchTeamHeadQueue(selectedEvent.id, selectedRound);
+        const items = await fetchTeamHeadQueue(selectedEvent.id, selectedRound, {
+          includeScoreHistory: showPreviousVersions,
+        });
         setOversightRows(items.filter((i) => i.status !== 'archived'));
         setJudgeRows([]);
       } else if (isJudge) {
-        const items = await fetchJudgeScores(selectedEvent.id, selectedRound);
+        const items = await fetchJudgeScores(selectedEvent.id, selectedRound, {
+          includeScoreHistory: showPreviousVersions,
+        });
         setJudgeRows(items);
         setOversightRows([]);
       }
@@ -66,7 +71,7 @@ export function ViewScoresTable() {
     } finally {
       setLoading(false);
     }
-  }, [selectedEvent, selectedRound, canSeeIdentities, isJudge]);
+  }, [selectedEvent, selectedRound, canSeeIdentities, isJudge, showPreviousVersions]);
 
   useEffect(() => {
     setJudgeFilter('all');
@@ -74,6 +79,24 @@ export function ViewScoresTable() {
   }, [load]);
 
   const criteria = rubric?.judging_criteria ?? [];
+
+  // Active final version only drives submission average scores (superseded audit versions never count)
+  const submissionAverageMap = useMemo(() => {
+    const map = new Map<string, number | null>();
+    for (const sub of oversightRows) {
+      const activeEvals = sub.evaluations.filter((ev) => ev.is_active !== false);
+      if (activeEvals.length === 0) {
+        map.set(sub.submission_id, null);
+      } else {
+        const sum = activeEvals.reduce(
+          (acc, ev) => acc + Number(ev.total_weighted_score),
+          0,
+        );
+        map.set(sub.submission_id, Number((sum / activeEvals.length).toFixed(2)));
+      }
+    }
+    return map;
+  }, [oversightRows]);
 
   const judgeOptions = useMemo(() => {
     const map = new Map<string, { id: string; name: string; email: string }>();
@@ -90,6 +113,9 @@ export function ViewScoresTable() {
     }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [oversightRows]);
+
+  const showDepartment = selectedEvent?.requires_department !== false;
+  const showOversightTitleColumn = selectedEvent?.requires_abstract_title !== false;
 
   const displayedOversightRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -121,23 +147,31 @@ export function ViewScoresTable() {
           }
         }
       } else {
-        const matchEval = sub.evaluations.find((ev) => ev.judge_profile_id === judgeFilter) ?? null;
-        if (statusFilter === 'evaluated' && !matchEval) continue;
-        if (statusFilter === 'pending' && matchEval) continue;
-        if (statusFilter === 'all' && !matchEval) continue;
-        flattened.push({ submission: sub, evaluation: matchEval });
+        const matchingEvals = sub.evaluations.filter((ev) => ev.judge_profile_id === judgeFilter);
+        if (statusFilter === 'evaluated' && matchingEvals.length === 0) continue;
+        if (statusFilter === 'pending' && matchingEvals.length > 0) continue;
+        if (statusFilter === 'all' && matchingEvals.length === 0) continue;
+        if (matchingEvals.length === 0) {
+          flattened.push({ submission: sub, evaluation: null });
+        } else {
+          for (const ev of matchingEvals) {
+            flattened.push({ submission: sub, evaluation: ev });
+          }
+        }
       }
     }
 
     return flattened.sort((a, b) => {
       const scoreA = a.evaluation ? Number(a.evaluation.total_weighted_score) : -1;
       const scoreB = b.evaluation ? Number(b.evaluation.total_weighted_score) : -1;
-      return sortAsc ? scoreA - scoreB : scoreB - scoreA;
+      if (scoreA !== scoreB) {
+        return sortAsc ? scoreA - scoreB : scoreB - scoreA;
+      }
+      const verA = a.evaluation?.version_number ?? 0;
+      const verB = b.evaluation?.version_number ?? 0;
+      return verB - verA;
     });
-  }, [oversightRows, search, statusFilter, judgeFilter, sortAsc]);
-
-  const showDepartment = selectedEvent?.requires_department !== false;
-  const showOversightTitleColumn = selectedEvent?.requires_abstract_title !== false;
+  }, [oversightRows, search, statusFilter, judgeFilter, sortAsc, showDepartment]);
 
   const filteredJudgeRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -148,11 +182,12 @@ export function ViewScoresTable() {
         (showDepartment && (r.department ?? '').toLowerCase().includes(q))
       );
     });
-    return [...list].sort((a, b) =>
-      sortAsc
+    return [...list].sort((a, b) => {
+      const scoreDiff = sortAsc
         ? Number(a.total_weighted_score) - Number(b.total_weighted_score)
-        : Number(b.total_weighted_score) - Number(a.total_weighted_score),
-    );
+        : Number(b.total_weighted_score) - Number(a.total_weighted_score);
+      return scoreDiff !== 0 ? scoreDiff : b.version_number - a.version_number;
+    });
   }, [judgeRows, search, sortAsc, showDepartment]);
 
   const handleExport = () => {
@@ -165,14 +200,19 @@ export function ViewScoresTable() {
           ...(showDepartment ? ['Department'] : []),
           ...(showOversightTitleColumn ? ['Abstract Title'] : []),
           'Judge',
+          'Version',
+          'Version Status',
           ...criteria.map((c) => c.name),
           'Total Score',
+          'Submission Average Score',
           'Submitted At',
         ]
       : [
           'Blind Code',
           ...(showDepartment ? ['Department'] : []),
           'Judge',
+          'Version',
+          'Version Status',
           ...criteria.map((c) => c.name),
           'Total Score',
         ];
@@ -180,6 +220,7 @@ export function ViewScoresTable() {
     const rows: unknown[][] = [];
     if (canSeeIdentities) {
       for (const { submission: sub, evaluation: ev } of displayedOversightRows) {
+        const subAvg = submissionAverageMap.get(sub.submission_id) ?? '';
         if (!ev) {
           rows.push([
             sub.blind_code,
@@ -190,8 +231,11 @@ export function ViewScoresTable() {
             judgeFilter !== 'all'
               ? `Pending (${judgeOptions.find((j) => j.id === judgeFilter)?.name ?? 'Judge'})`
               : 'Pending',
+            '',
+            'Pending',
             ...criteria.map(() => ''),
             '',
+            subAvg,
             '',
           ]);
         } else {
@@ -202,11 +246,14 @@ export function ViewScoresTable() {
             ...(showDepartment ? [sub.department ?? ''] : []),
             ...(showOversightTitleColumn ? [sub.title] : []),
             ev.judge_name,
+            `v${ev.version_number}`,
+            ev.is_active === false ? 'Superseded (Audit Only)' : 'Final',
             ...criteria.map((c) => {
               const m = ev.scores.find((s) => s.criterion_id === c.id);
               return m?.score_label ?? m?.score_numeric ?? '';
             }),
             ev.total_weighted_score,
+            subAvg,
             ev.submitted_at,
           ]);
         }
@@ -217,6 +264,8 @@ export function ViewScoresTable() {
           r.blind_code,
           ...(showDepartment ? [r.department ?? ''] : []),
           r.judge_label,
+          `v${r.version_number}`,
+          r.is_active === false ? 'Superseded (Audit Only)' : 'Final',
           ...criteria.map((c) => {
             const m = r.scores.find((s) => s.criterion_id === c.id);
             return m?.score_label ?? m?.score_numeric ?? '';
@@ -299,6 +348,15 @@ export function ViewScoresTable() {
         </div>
 
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={`btn btn-sm ${showPreviousVersions ? 'btn-primary' : ''}`}
+            aria-pressed={showPreviousVersions}
+            onClick={() => setShowPreviousVersions((v) => !v)}
+            title="Show superseded earlier re-evaluation versions alongside final active scores (audit only; final version alone determines official scores)"
+          >
+            <History size={14} aria-hidden="true" /> Show Previous Versions
+          </button>
           <button type="button" className="btn btn-sm" onClick={() => setSortAsc((s) => !s)}>
             Sort Score: {sortAsc ? 'Low → High' : 'High → Low'}
           </button>
@@ -390,12 +448,15 @@ export function ViewScoresTable() {
                   </th>
                 ))}
                 <th className="col-score">Total</th>
+                <th className="col-score">Avg Score</th>
                 <th>Status</th>
               </tr>
             </thead>
             <tbody>
-              {displayedOversightRows.map(({ submission: sub, evaluation: ev }) =>
-                !ev ? (
+              {displayedOversightRows.map(({ submission: sub, evaluation: ev }) => {
+                const subAvg = submissionAverageMap.get(sub.submission_id);
+                const isSuperseded = ev ? ev.is_active === false : false;
+                return !ev ? (
                   <tr key={`${sub.submission_id}-pending-${judgeFilter}`}>
                     <td>{renderBlindCodeLink(sub.submission_id, sub.blind_code)}</td>
                     <td>{sub.participant_name}</td>
@@ -411,12 +472,16 @@ export function ViewScoresTable() {
                       </td>
                     ))}
                     <td className="col-score">—</td>
+                    <td className="col-score">{subAvg ?? '—'}</td>
                     <td>
                       <StatusBadge status="pending" />
                     </td>
                   </tr>
                 ) : (
-                  <tr key={ev.evaluation_id}>
+                  <tr
+                    key={ev.evaluation_id}
+                    style={isSuperseded ? { opacity: 0.7 } : undefined}
+                  >
                     <td>{renderBlindCodeLink(sub.submission_id, sub.blind_code)}</td>
                     <td>{sub.participant_name}</td>
                     <td>{sub.participant_email}</td>
@@ -425,7 +490,18 @@ export function ViewScoresTable() {
                       <td className="col-title">{renderTitleLink(sub.submission_id, sub.title)}</td>
                     )}
                     <td>
-                      {ev.judge_name} (v{ev.version_number})
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span>
+                          {ev.judge_name} (v{ev.version_number})
+                        </span>
+                        {isSuperseded ? (
+                          <span className="status-badge neutral">Superseded</span>
+                        ) : (
+                          (showPreviousVersions || ev.version_number > 1) && (
+                            <span className="status-badge info">Final</span>
+                          )
+                        )}
+                      </div>
                     </td>
                     {criteria.map((c) => {
                       const match = ev.scores.find((s) => s.criterion_id === c.id);
@@ -438,16 +514,21 @@ export function ViewScoresTable() {
                     <td className="col-score">
                       <strong>{ev.total_weighted_score}</strong>
                     </td>
+                    <td className="col-score">{subAvg ?? '—'}</td>
                     <td>
-                      <StatusBadge status="completed" />
+                      {isSuperseded ? (
+                        <span className="status-badge neutral">Audit Only</span>
+                      ) : (
+                        <StatusBadge status="completed" />
+                      )}
                     </td>
                   </tr>
-                ),
-              )}
+                );
+              })}
               {displayedOversightRows.length === 0 && (
                 <tr>
                   <td
-                    colSpan={criteria.length + 6 + (showDepartment ? 1 : 0) + (showOversightTitleColumn ? 1 : 0)}
+                    colSpan={criteria.length + 7 + (showDepartment ? 1 : 0) + (showOversightTitleColumn ? 1 : 0)}
                     style={{ textAlign: 'center', padding: '20px' }}
                   >
                     No matching evaluations found.
@@ -476,46 +557,67 @@ export function ViewScoresTable() {
               </tr>
             </thead>
             <tbody>
-              {filteredJudgeRows.map((r) => (
-                <tr key={r.evaluation_id}>
-                  <td>{renderBlindCodeLink(r.submission_id, r.blind_code)}</td>
-                  {showDepartment && <td>{r.department ?? '—'}</td>}
-                  <td>
-                    {r.judge_label} (v{r.version_number})
-                  </td>
-                  {criteria.map((c) => {
-                    const match = r.scores.find((s) => s.criterion_id === c.id);
-                    return (
-                      <td key={c.id} className="col-score">
-                        {match?.score_label ?? match?.score_numeric ?? '—'}
-                      </td>
-                    );
-                  })}
-                  <td className="col-score">
-                    <strong>{r.total_weighted_score}</strong>
-                  </td>
-                  <td>
-                    <StatusBadge status="completed" />
-                  </td>
-                  <td className="col-actions">
-                    {r.is_own_evaluation && selectedEvent.allow_reevaluation ? (
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-warning"
-                        onClick={() =>
-                          navigate(
-                            `/screening?submissionId=${r.submission_id}&round=${selectedRound}&reevaluate=1`,
+              {filteredJudgeRows.map((r) => {
+                const isSuperseded = r.is_active === false;
+                return (
+                  <tr
+                    key={r.evaluation_id}
+                    style={isSuperseded ? { opacity: 0.7 } : undefined}
+                  >
+                    <td>{renderBlindCodeLink(r.submission_id, r.blind_code)}</td>
+                    {showDepartment && <td>{r.department ?? '—'}</td>}
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span>
+                          {r.judge_label} (v{r.version_number})
+                        </span>
+                        {isSuperseded ? (
+                          <span className="status-badge neutral">Superseded</span>
+                        ) : (
+                          (showPreviousVersions || r.version_number > 1) && (
+                            <span className="status-badge info">Final</span>
                           )
-                        }
-                      >
-                        <RotateCcw size={13} /> Re-evaluate
-                      </button>
-                    ) : (
-                      <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>—</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                        )}
+                      </div>
+                    </td>
+                    {criteria.map((c) => {
+                      const match = r.scores.find((s) => s.criterion_id === c.id);
+                      return (
+                        <td key={c.id} className="col-score">
+                          {match?.score_label ?? match?.score_numeric ?? '—'}
+                        </td>
+                      );
+                    })}
+                    <td className="col-score">
+                      <strong>{r.total_weighted_score}</strong>
+                    </td>
+                    <td>
+                      {isSuperseded ? (
+                        <span className="status-badge neutral">Audit Only</span>
+                      ) : (
+                        <StatusBadge status="completed" />
+                      )}
+                    </td>
+                    <td className="col-actions">
+                      {!isSuperseded && r.is_own_evaluation && selectedEvent.allow_reevaluation ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-warning"
+                          onClick={() =>
+                            navigate(
+                              `/screening?submissionId=${r.submission_id}&round=${selectedRound}&reevaluate=1`,
+                            )
+                          }
+                        >
+                          <RotateCcw size={13} /> Re-evaluate
+                        </button>
+                      ) : (
+                        <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>—</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
               {filteredJudgeRows.length === 0 && (
                 <tr>
                   <td colSpan={criteria.length + 5 + (showDepartment ? 1 : 0)} style={{ textAlign: 'center', padding: '20px' }}>

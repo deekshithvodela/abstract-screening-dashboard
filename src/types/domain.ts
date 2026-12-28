@@ -95,6 +95,7 @@ export interface EventRoleAssignment {
   event_id: string;
   profile_id: string;
   role: EventRoleType;
+  allow_manual_score_entry?: boolean;
   is_active: boolean;
   events?: Pick<EventRecord, 'id' | 'name' | 'slug' | 'status'>;
 }
@@ -248,6 +249,8 @@ export interface TeamHeadSubmissionItem extends Omit<
     judge_name: string;
     judge_email: string;
     version_number: number;
+    is_active?: boolean;
+    is_manual_override?: boolean;
     total_weighted_score: number;
     overall_comment: string | null;
     submitted_at: string;

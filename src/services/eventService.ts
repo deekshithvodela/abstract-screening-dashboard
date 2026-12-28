@@ -298,7 +298,11 @@ export interface MemberRoleAllocationInput {
   isPlatformAdmin: boolean;
   isChroniclesTeam: boolean;
   isActive?: boolean;
-  eventRoleSelections: Array<{ eventId: string; role: EventRoleType }>;
+  eventRoleSelections: Array<{
+    eventId: string;
+    role: EventRoleType;
+    allowManualScoreEntry?: boolean;
+  }>;
 }
 
 export async function fetchAllMembersWithRoles(): Promise<MemberWithRoles[]> {
@@ -363,7 +367,11 @@ export interface CreateUsernameStaffBatchInput {
   accounts: BatchUsernameAccountInput[];
   isPlatformAdmin: boolean;
   isChroniclesTeam: boolean;
-  assignments: Array<{ eventId: string; role: EventRoleType }>;
+  assignments: Array<{
+    eventId: string;
+    role: EventRoleType;
+    allowManualScoreEntry?: boolean;
+  }>;
 }
 
 export interface CreatedUsernameStaffAccount {
@@ -472,6 +480,8 @@ export async function saveMemberRoleAllocations(
         event_id: sel.eventId,
         profile_id: profileId,
         role: sel.role,
+        allow_manual_score_entry:
+          sel.role === 'judge' ? Boolean(sel.allowManualScoreEntry) : false,
         is_active: true,
         revoked_at: null,
       },

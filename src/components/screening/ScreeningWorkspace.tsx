@@ -56,12 +56,22 @@ function resolveExtraFilesForItem(
 
 export function ScreeningWorkspace() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { profile, hasRoleForEvent } = useAuth();
+  const { profile, eventRoles = [], hasRoleForEvent } = useAuth();
   const { selectedEvent, selectedRound, setSelectedRound } = useEventContext();
 
   const isAdmin = Boolean(profile?.is_platform_admin);
   const isJudge = selectedEvent ? hasRoleForEvent(selectedEvent.id, 'judge') : false;
   const isTeamHead = selectedEvent ? hasRoleForEvent(selectedEvent.id, 'team_head') : false;
+  const isJudgeManualOverride = Boolean(
+    selectedEvent &&
+    (eventRoles ?? []).some(
+      (r) =>
+        r.event_id === selectedEvent.id &&
+        r.role === 'judge' &&
+        r.is_active &&
+        Boolean(r.allow_manual_score_entry),
+    ),
+  );
 
   // Initialize directly from active event roles so Team Heads land in oversight without flashing Judge view first
   const [viewMode, setViewMode] = useState<'judge' | 'team_head'>(() =>
@@ -379,6 +389,7 @@ export function ScreeningWorkspace() {
     drafts: Record<string, CriterionDraftValue>;
     overallComment: string;
     isReevaluation: boolean;
+    manualOverride?: boolean;
   }) => {
     if (!currentItem) return;
     await submitJudgeEvaluation({
@@ -386,6 +397,7 @@ export function ScreeningWorkspace() {
       drafts: params.drafts,
       overallComment: params.overallComment,
       isReevaluation: params.isReevaluation,
+      manualOverride: params.manualOverride,
     });
     await loadWorkspace();
     if (!pendingOnly) {
@@ -794,14 +806,14 @@ export function ScreeningWorkspace() {
                       )}
                       {(currentItem.team_name ||
                         (currentItem.team_members && currentItem.team_members.length > 0)) && (
-                        <span>
-                          <strong style={{ color: 'var(--text)' }}>Team:</strong>{' '}
-                          {currentItem.team_name || 'Assigned Team'}
-                          {currentItem.team_members && currentItem.team_members.length > 0
-                            ? ` (${currentItem.team_members.map((m) => m.full_name).filter(Boolean).join(', ')})`
-                            : ''}
-                        </span>
-                      )}
+                          <span>
+                            <strong style={{ color: 'var(--text)' }}>Team:</strong>{' '}
+                            {currentItem.team_name || 'Assigned Team'}
+                            {currentItem.team_members && currentItem.team_members.length > 0
+                              ? ` (${currentItem.team_members.map((m) => m.full_name).filter(Boolean).join(', ')})`
+                              : ''}
+                          </span>
+                        )}
                       {currentItem.drive_folder_id && (
                         <a
                           href={buildDriveFolderUrl(currentItem.drive_folder_id)}
@@ -977,6 +989,7 @@ export function ScreeningWorkspace() {
               rubricTitle={rubric?.title ?? 'Rubric Scoring'}
               criteria={rubric?.judging_criteria ?? []}
               allowReevaluation={selectedEvent.allow_reevaluation}
+              manualOverrideEnabled={isJudgeManualOverride}
               existingEvaluationId={currentItem.my_evaluation_id}
               existingScores={currentItem.my_scores}
               existingOverallComment={currentItem.my_overall_comment}

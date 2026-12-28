@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Pencil, Search, X } from 'lucide-react';
+import { History, Pencil, Search, X } from 'lucide-react';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { useDialogA11y } from '../../hooks/useDialogA11y';
 import { useEventContext } from '../../hooks/useEventContext';
@@ -30,6 +30,7 @@ export function AdminScoreEditor() {
   const [search, setSearch] = useState('');
   const [judgeFilter, setJudgeFilter] = useState<string>('all');
   const [editedOnly, setEditedOnly] = useState(false);
+  const [showPreviousVersions, setShowPreviousVersions] = useState(false);
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
@@ -92,7 +93,9 @@ export function AdminScoreEditor() {
     try {
       const [rv, subs] = await Promise.all([
         fetchActiveRubric(eventId, round),
-        fetchTeamHeadQueue(eventId, round),
+        fetchTeamHeadQueue(eventId, round, {
+          includeScoreHistory: showPreviousVersions,
+        }),
       ]);
       setRubric(rv);
       const flattened: EditableEvalRow[] = [];
@@ -107,7 +110,7 @@ export function AdminScoreEditor() {
     } finally {
       setLoading(false);
     }
-  }, [eventId, round]);
+  }, [eventId, round, showPreviousVersions]);
 
   useEffect(() => {
     loadData();
@@ -134,7 +137,8 @@ export function AdminScoreEditor() {
 
   const handleSave = async () => {
     if (!editing) return;
-    const validationErr = validateRubricDraft(criteria, drafts);
+    const manualOverride = Boolean(editing.evaluation.is_manual_override);
+    const validationErr = validateRubricDraft(criteria, drafts, { manualOverride });
     if (validationErr) {
       setMsg({ text: validationErr, type: 'error' });
       return;
@@ -247,6 +251,17 @@ export function AdminScoreEditor() {
           >
             Audited Overrides (v2+)
           </button>
+
+          <button
+            type="button"
+            aria-pressed={showPreviousVersions}
+            className={`plasma-filter-pill ${showPreviousVersions ? 'active' : ''}`}
+            onClick={() => setShowPreviousVersions((v) => !v)}
+            title="Show superseded earlier re-evaluation versions read-only alongside final active scores"
+          >
+            <History size={13} aria-hidden="true" style={{ marginRight: '4px', verticalAlign: '-2px' }} />
+            Show Previous Versions
+          </button>
         </div>
 
         <div style={{ position: 'relative', width: 'min(100%, 280px)', flex: '1 1 200px' }}>
@@ -312,48 +327,74 @@ export function AdminScoreEditor() {
               </tr>
             </thead>
             <tbody>
-              {filteredRows.map((row) => (
-                <tr key={row.evaluation.evaluation_id}>
-                  <td>
-                    <span className="plasma-code-chip">{row.submission.blind_code}</span>
-                  </td>
-                  <td>{row.submission.participant_name}</td>
-                  {showDepartment && <td>{row.submission.department ?? '—'}</td>}
-                  <td className="col-title">
-                    <div className="title-clamp-3" title={row.submission.title}>
-                      {row.submission.title}
-                    </div>
-                  </td>
-                  <td>{row.evaluation.judge_name}</td>
-                  {criteria.map((c) => {
-                    const m = row.evaluation.scores.find((s) => s.criterion_id === c.id);
-                    return (
-                      <td key={c.id} className="col-score">
-                        {m?.score_label ?? m?.score_numeric ?? '—'}
-                      </td>
-                    );
-                  })}
-                  <td className="col-score">
-                    <strong>{row.evaluation.total_weighted_score}</strong>
-                  </td>
-                  <td>
-                    <span
-                      className={`status-badge ${row.evaluation.version_number > 1 ? 'warning' : 'neutral'}`}
-                    >
-                      v{row.evaluation.version_number}
-                    </span>
-                  </td>
-                  <td className="col-actions">
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-warning"
-                      onClick={() => openEditor(row)}
-                    >
-                      <Pencil size={13} /> Edit Score
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {filteredRows.map((row) => {
+                const isSuperseded = row.evaluation.is_active === false;
+                return (
+                  <tr
+                    key={row.evaluation.evaluation_id}
+                    style={isSuperseded ? { opacity: 0.7 } : undefined}
+                  >
+                    <td>
+                      <span className="plasma-code-chip">{row.submission.blind_code}</span>
+                    </td>
+                    <td>{row.submission.participant_name}</td>
+                    {showDepartment && <td>{row.submission.department ?? '—'}</td>}
+                    <td className="col-title">
+                      <div className="title-clamp-3" title={row.submission.title}>
+                        {row.submission.title}
+                      </div>
+                    </td>
+                    <td>
+                      {row.evaluation.judge_name}
+                      {row.evaluation.is_manual_override && (
+                        <span
+                          className="status-badge info"
+                          style={{ marginLeft: '6px', fontSize: '10.5px' }}
+                        >
+                          Manual
+                        </span>
+                      )}
+                    </td>
+                    {criteria.map((c) => {
+                      const m = row.evaluation.scores.find((s) => s.criterion_id === c.id);
+                      return (
+                        <td key={c.id} className="col-score">
+                          {m?.score_label ?? m?.score_numeric ?? '—'}
+                        </td>
+                      );
+                    })}
+                    <td className="col-score">
+                      <strong>{row.evaluation.total_weighted_score}</strong>
+                    </td>
+                    <td>
+                      {isSuperseded ? (
+                        <span className="status-badge neutral">
+                          v{row.evaluation.version_number} · Superseded
+                        </span>
+                      ) : (
+                        <span
+                          className={`status-badge ${row.evaluation.version_number > 1 ? 'warning' : 'neutral'}`}
+                        >
+                          v{row.evaluation.version_number} · Final
+                        </span>
+                      )}
+                    </td>
+                    <td className="col-actions">
+                      {isSuperseded ? (
+                        <span className="status-badge neutral">Audit Only</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-warning"
+                          onClick={() => openEditor(row)}
+                        >
+                          <Pencil size={13} /> Edit Score
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
               {filteredRows.length === 0 && (
                 <tr>
                   <td colSpan={criteria.length + 7 + (showDepartment ? 1 : 0)} style={{ textAlign: 'center', padding: '18px' }}>
@@ -401,7 +442,11 @@ export function AdminScoreEditor() {
                 <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
                   Judge: {editing.evaluation.judge_name} • Current Version: v
                   {editing.evaluation.version_number} • New Total:{' '}
-                  <strong>{computeWeightedTotal(criteria, drafts)}</strong>
+                  <strong>
+                    {computeWeightedTotal(criteria, drafts, {
+                      manualOverride: Boolean(editing.evaluation.is_manual_override),
+                    })}
+                  </strong>
                 </div>
               </div>
               <button
@@ -432,9 +477,13 @@ export function AdminScoreEditor() {
                       className="field-label"
                       htmlFor={c.criterion_type !== 'binary_decision' ? inputId : undefined}
                     >
-                      {c.name} (Weight ×{c.weight})
+                      {c.name}{' '}
+                      {editing.evaluation.is_manual_override
+                        ? '(Manual Entry — Unweighted)'
+                        : `(Weight ×${c.weight})`}
                     </label>
-                    {c.criterion_type === 'binary_decision' ? (
+                    {c.criterion_type === 'binary_decision' &&
+                    !editing.evaluation.is_manual_override ? (
                       <div className="score-buttons-binary" role="group" aria-label={c.name}>
                         {(['Accept', 'Reject'] as const).map((opt) => (
                           <button
@@ -458,9 +507,9 @@ export function AdminScoreEditor() {
                         id={inputId}
                         type="number"
                         className="input"
-                        min={c.min_score}
-                        max={c.max_score}
-                        step="0.5"
+                        min={editing.evaluation.is_manual_override ? 0 : c.min_score}
+                        max={editing.evaluation.is_manual_override ? undefined : c.max_score}
+                        step={editing.evaluation.is_manual_override ? 'any' : '0.5'}
                         value={cur?.score_numeric ?? ''}
                         onChange={(e) =>
                           setDrafts((p) => ({

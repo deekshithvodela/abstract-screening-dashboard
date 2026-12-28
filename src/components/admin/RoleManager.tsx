@@ -48,6 +48,7 @@ interface DraftAllocationRow {
   key: string;
   role: AllocatableRoleOption;
   eventId: string;
+  allowManualScoreEntry: boolean;
 }
 
 interface DraftUsernameAccountRow {
@@ -134,7 +135,7 @@ export function RoleManager() {
   const [createdHandover, setCreatedHandover] = useState<CreatedCredentialSummary[] | null>(null);
   const [handoverCopied, setHandoverCopied] = useState(false);
   const [draftRows, setDraftRows] = useState<DraftAllocationRow[]>([
-    { key: 'row-initial', role: 'judge', eventId: '' },
+    { key: 'row-initial', role: 'judge', eventId: '', allowManualScoreEntry: false },
   ]);
 
   // Edit existing staff member modal
@@ -149,6 +150,9 @@ export function RoleManager() {
   const [modalChronicles, setModalChronicles] = useState(false);
   const [modalActive, setModalActive] = useState(true);
   const [modalPairs, setModalPairs] = useState<Set<string>>(() => new Set());
+  const [modalManualJudgeEvents, setModalManualJudgeEvents] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [modalNewPassword, setModalNewPassword] = useState('');
   const [modalPasswordMsg, setModalPasswordMsg] = useState<{
     text: string;
@@ -215,13 +219,14 @@ export function RoleManager() {
         key: `row-${Date.now()}-${prev.length}`,
         role: 'judge',
         eventId: events[0]?.id ?? '',
+        allowManualScoreEntry: false,
       },
     ]);
   };
 
   const handleUpdateDraftRow = (
     rowKey: string,
-    patch: Partial<Pick<DraftAllocationRow, 'role' | 'eventId'>>,
+    patch: Partial<Pick<DraftAllocationRow, 'role' | 'eventId' | 'allowManualScoreEntry'>>,
   ) => {
     setDraftRows((prev) =>
       prev.map((r) => {
@@ -230,7 +235,16 @@ export function RoleManager() {
         const nextEventId = isGlobalRoleOption(nextRole)
           ? ''
           : patch.eventId ?? (r.eventId || events[0]?.id || '');
-        return { ...r, role: nextRole, eventId: nextEventId };
+        const nextManual =
+          nextRole === 'judge'
+            ? patch.allowManualScoreEntry ?? r.allowManualScoreEntry
+            : false;
+        return {
+          ...r,
+          role: nextRole,
+          eventId: nextEventId,
+          allowManualScoreEntry: nextManual,
+        };
       }),
     );
   };
@@ -349,6 +363,7 @@ export function RoleManager() {
         let batchAdmin = false;
         let batchChronicles = false;
         const batchPairs = new Set<string>();
+        const batchManualJudges = new Set<string>();
         for (const row of draftRows) {
           if (row.role === 'platform_admin') {
             batchAdmin = true;
@@ -360,6 +375,9 @@ export function RoleManager() {
               throw new Error('Select an event for event-scoped roles (Judge / Team Head).');
             }
             batchPairs.add(keyForPair(targetEventId, row.role));
+            if (row.role === 'judge' && row.allowManualScoreEntry) {
+              batchManualJudges.add(targetEventId);
+            }
           }
         }
 
@@ -367,7 +385,11 @@ export function RoleManager() {
           accounts: preparedAccounts,
           isPlatformAdmin: batchAdmin,
           isChroniclesTeam: batchChronicles,
-          assignments: setToPairs(batchPairs),
+          assignments: setToPairs(batchPairs).map((a) => ({
+            ...a,
+            allowManualScoreEntry:
+              a.role === 'judge' && batchManualJudges.has(a.eventId),
+          })),
         });
 
         setCreatedHandover(
@@ -379,7 +401,14 @@ export function RoleManager() {
         );
         setHandoverCopied(false);
         setBatchAccounts([{ key: `acc-${Date.now()}`, fullName: '', username: '', password: '' }]);
-        setDraftRows([{ key: `row-${Date.now()}`, role: 'judge', eventId: events[0]?.id ?? '' }]);
+        setDraftRows([
+          {
+            key: `row-${Date.now()}`,
+            role: 'judge',
+            eventId: events[0]?.id ?? '',
+            allowManualScoreEntry: false,
+          },
+        ]);
         setAllocateOpen(false);
         await loadMembers();
         setMsg({
@@ -401,6 +430,11 @@ export function RoleManager() {
           .filter((er) => er.is_active)
           .map((er) => ({ eventId: er.event_id, role: er.role })),
       );
+      const mergedManualJudgeEvents = new Set<string>(
+        (existingMember?.eventRoles ?? [])
+          .filter((er) => er.is_active && er.role === 'judge' && Boolean(er.allow_manual_score_entry))
+          .map((er) => er.event_id),
+      );
 
       for (const row of draftRows) {
         if (row.role === 'platform_admin') {
@@ -413,6 +447,9 @@ export function RoleManager() {
             throw new Error('Select an event for event-scoped roles (Judge / Team Head).');
           }
           mergedPairs.add(keyForPair(targetEventId, row.role));
+          if (row.role === 'judge' && row.allowManualScoreEntry) {
+            mergedManualJudgeEvents.add(targetEventId);
+          }
         }
       }
 
@@ -421,12 +458,23 @@ export function RoleManager() {
         fullName: fullName.trim() || existingMember?.profile.full_name,
         isPlatformAdmin: nextAdmin,
         isChroniclesTeam: nextChronicles,
-        eventRoleSelections: setToPairs(mergedPairs),
+        eventRoleSelections: setToPairs(mergedPairs).map((sel) => ({
+          ...sel,
+          allowManualScoreEntry:
+            sel.role === 'judge' && mergedManualJudgeEvents.has(sel.eventId),
+        })),
       });
 
       setEmail('');
       setFullName('');
-      setDraftRows([{ key: `row-${Date.now()}`, role: 'judge', eventId: events[0]?.id ?? '' }]);
+      setDraftRows([
+        {
+          key: `row-${Date.now()}`,
+          role: 'judge',
+          eventId: events[0]?.id ?? '',
+          allowManualScoreEntry: false,
+        },
+      ]);
       setAllocateOpen(false);
       await finalizeRoleUpdate(`Allocated roles for ${cleanEmail} cleanly.`, cleanEmail);
     } catch (err) {
@@ -451,6 +499,13 @@ export function RoleManager() {
     return next;
   };
 
+  const toggleManualJudgeEventInSet = (prev: Set<string>, eventId: string): Set<string> => {
+    const next = new Set(prev);
+    if (next.has(eventId)) next.delete(eventId);
+    else next.add(eventId);
+    return next;
+  };
+
   const openEditModal = (m: MemberWithRoles) => {
     setEditingMember(m);
     setModalName(m.profile.full_name);
@@ -464,6 +519,13 @@ export function RoleManager() {
         m.eventRoles
           .filter((r) => r.is_active)
           .map((r) => ({ eventId: r.event_id, role: r.role })),
+      ),
+    );
+    setModalManualJudgeEvents(
+      new Set(
+        m.eventRoles
+          .filter((r) => r.is_active && r.role === 'judge' && Boolean(r.allow_manual_score_entry))
+          .map((r) => r.event_id),
       ),
     );
   };
@@ -509,7 +571,11 @@ export function RoleManager() {
         isPlatformAdmin: modalAdmin,
         isChroniclesTeam: modalChronicles,
         isActive: modalActive,
-        eventRoleSelections: setToPairs(modalPairs),
+        eventRoleSelections: setToPairs(modalPairs).map((sel) => ({
+          ...sel,
+          allowManualScoreEntry:
+            sel.role === 'judge' && modalManualJudgeEvents.has(sel.eventId),
+        })),
       });
       const editedEmail = editingMember.profile.email;
       const editedLabel = formatAccountIdentifier(editingMember.profile);
@@ -901,6 +967,38 @@ export function RoleManager() {
                     ) : (
                       <div style={{ width: '36px', height: '36px' }} aria-hidden="true" />
                     )}
+
+                    {row.role === 'judge' && (
+                      <label
+                        style={{
+                          gridColumn: '1 / -1',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          fontSize: '12.5px',
+                          cursor: 'pointer',
+                          color: 'var(--text)',
+                          paddingTop: '2px',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`Manual Score Entry Row ${idx + 1}`}
+                          checked={row.allowManualScoreEntry}
+                          onChange={(e) =>
+                            handleUpdateDraftRow(row.key, {
+                              allowManualScoreEntry: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>
+                          <strong>Manual Score Entry Override</strong>{' '}
+                          <span style={{ color: 'var(--text-muted)' }}>
+                            (enter direct numeric scores without buttons or criterion weightage)
+                          </span>
+                        </span>
+                      </label>
+                    )}
                   </div>
                 );
               })}
@@ -1205,6 +1303,9 @@ export function RoleManager() {
                                 <span className="rbac-chip-dot" aria-hidden="true" />
                                 <span>
                                   {er.events?.name ?? er.event_id} · {roleTitle}
+                                  {er.role === 'judge' && er.allow_manual_score_entry
+                                    ? ' · Manual Score'
+                                    : ''}
                                 </span>
                                 <button
                                   type="button"
@@ -1397,17 +1498,58 @@ export function RoleManager() {
                               <strong>{ev.name}</strong>
                             </td>
                             <td>
-                              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-                                <input
-                                  type="checkbox"
-                                  aria-label={`Modal ${ev.name} Judge`}
-                                  checked={modalPairs.has(keyForPair(ev.id, 'judge'))}
-                                  onChange={() =>
-                                    setModalPairs((prev) => togglePairInModalSet(prev, ev.id, 'judge'))
-                                  }
-                                />
-                                <span>Judge</span>
-                              </label>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Modal ${ev.name} Judge`}
+                                    checked={modalPairs.has(keyForPair(ev.id, 'judge'))}
+                                    onChange={() => {
+                                      const currentlyChecked = modalPairs.has(keyForPair(ev.id, 'judge'));
+                                      setModalPairs((prev) => togglePairInModalSet(prev, ev.id, 'judge'));
+                                      if (currentlyChecked) {
+                                        setModalManualJudgeEvents((prev) => {
+                                          const next = new Set(prev);
+                                          next.delete(ev.id);
+                                          return next;
+                                        });
+                                      }
+                                    }}
+                                  />
+                                  <span>Judge</span>
+                                </label>
+                                <label
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    fontSize: '12px',
+                                    color: modalPairs.has(keyForPair(ev.id, 'judge'))
+                                      ? 'var(--primary)'
+                                      : 'var(--text-muted)',
+                                    cursor: modalPairs.has(keyForPair(ev.id, 'judge'))
+                                      ? 'pointer'
+                                      : 'not-allowed',
+                                    paddingLeft: '16px',
+                                  }}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Modal ${ev.name} Manual Score Entry`}
+                                    disabled={!modalPairs.has(keyForPair(ev.id, 'judge'))}
+                                    checked={
+                                      modalPairs.has(keyForPair(ev.id, 'judge')) &&
+                                      modalManualJudgeEvents.has(ev.id)
+                                    }
+                                    onChange={() =>
+                                      setModalManualJudgeEvents((prev) =>
+                                        toggleManualJudgeEventInSet(prev, ev.id),
+                                      )
+                                    }
+                                  />
+                                  <span>Manual Score Entry</span>
+                                </label>
+                              </div>
                             </td>
                             <td>
                               <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>

@@ -28,7 +28,7 @@ import {
   TeamHeadSubmissionItem,
 } from '../types/domain';
 import { ParsedDelegateRow } from '../utils/importParser';
-import { computeWeightedTotal, CriterionDraftValue } from '../utils/scoring';
+import { computeWeightedTotal, CriterionDraftValue, validateRubricDraft } from '../utils/scoring';
 import {
   isSimplePasswordValid,
   isSyntheticCredentialEmail,
@@ -143,6 +143,7 @@ interface SandboxState {
     rubric_version_id: string;
     version_number: number;
     is_active: boolean;
+    is_manual_override?: boolean;
     total_weighted_score: number;
     overall_comment: string | null;
     submitted_at: string;
@@ -1657,7 +1658,11 @@ export const localSandbox = {
     accounts: Array<{ fullName: string; username: string; password: string }>;
     isPlatformAdmin: boolean;
     isChroniclesTeam: boolean;
-    assignments: Array<{ eventId: string; role: EventRoleType }>;
+    assignments: Array<{
+      eventId: string;
+      role: EventRoleType;
+      allowManualScoreEntry?: boolean;
+    }>;
   }): Array<{ profileId: string; fullName: string; username: string; email: string }> {
     requireSandboxAdmin();
     if (!params.accounts.length) {
@@ -1737,6 +1742,8 @@ export const localSandbox = {
           event_id: sel.eventId,
           profile_id: profileId,
           role: sel.role,
+          allow_manual_score_entry:
+            sel.role === 'judge' ? Boolean(sel.allowManualScoreEntry) : false,
           is_active: true,
           events: state.events.find((e) => e.id === sel.eventId),
           profiles: prof,
@@ -1777,7 +1784,11 @@ export const localSandbox = {
     isPlatformAdmin: boolean;
     isChroniclesTeam: boolean;
     isActive?: boolean;
-    eventRoleSelections: Array<{ eventId: string; role: EventRoleType }>;
+    eventRoleSelections: Array<{
+      eventId: string;
+      role: EventRoleType;
+      allowManualScoreEntry?: boolean;
+    }>;
   }) {
     const caller = requireSandboxAdmin();
     const cleanEmail = params.email.trim().toLowerCase();
@@ -1831,12 +1842,16 @@ export const localSandbox = {
           event_id: sel.eventId,
           profile_id: prof.id,
           role: sel.role,
+          allow_manual_score_entry:
+            sel.role === 'judge' ? Boolean(sel.allowManualScoreEntry) : false,
           is_active: true,
           events: state.events.find((e) => e.id === sel.eventId),
           profiles: prof,
         });
       } else {
         exists.is_active = true;
+        exists.allow_manual_score_entry =
+          sel.role === 'judge' ? Boolean(sel.allowManualScoreEntry) : false;
       }
     }
   },
@@ -2367,10 +2382,11 @@ export const localSandbox = {
   fetchTeamHeadQueue(
     eventId: string,
     round: SubmissionRound,
-    options?: { includeArchived?: boolean },
+    options?: { includeArchived?: boolean; includeScoreHistory?: boolean },
   ): TeamHeadSubmissionItem[] {
     const caller = requireSandboxEventRole(eventId, 'team_head');
     const includeArchived = Boolean(options?.includeArchived && caller.is_platform_admin);
+    const includeScoreHistory = Boolean(options?.includeScoreHistory);
     const ev = state.events.find((e) => e.id === eventId)!;
     return state.submissions
       .filter(
@@ -2385,7 +2401,12 @@ export const localSandbox = {
           (r) => r.event_id === s.event_id && r.profile_id === s.participant_id,
         );
         const evals = state.evaluations
-          .filter((e) => e.submission_id === s.id && e.is_active)
+          .filter((e) => e.submission_id === s.id && (includeScoreHistory || e.is_active))
+          .sort(
+            (a, b) =>
+              Number(b.is_active) - Number(a.is_active) ||
+              b.version_number - a.version_number,
+          )
           .map((e) => {
             const jp = state.profiles.find((pr) => pr.id === e.judge_profile_id)!;
             return {
@@ -2394,6 +2415,8 @@ export const localSandbox = {
               judge_name: jp?.full_name ?? 'Judge',
               judge_email: jp?.email ?? '',
               version_number: e.version_number,
+              is_active: e.is_active,
+              is_manual_override: Boolean(e.is_manual_override),
               total_weighted_score: e.total_weighted_score,
               overall_comment: e.overall_comment,
               submitted_at: e.submitted_at,
@@ -2460,11 +2483,34 @@ export const localSandbox = {
     drafts: Record<string, CriterionDraftValue>;
     overallComment?: string;
     isReevaluation: boolean;
+    manualOverride?: boolean;
   }) {
     const profile = getCurrentProfile()!;
     const sub = state.submissions.find((s) => s.id === params.submissionId)!;
+    const manualOverride = Boolean(params.manualOverride);
+    if (manualOverride && !profile.is_platform_admin) {
+      const hasOverrideRole = state.roles.some(
+        (r) =>
+          r.event_id === sub.event_id &&
+          r.profile_id === profile.id &&
+          r.role === 'judge' &&
+          r.is_active &&
+          Boolean(r.allow_manual_score_entry),
+      );
+      if (!hasOverrideRole) {
+        throw new Error(
+          'Forbidden: Manual score entry override is not enabled for this judge account',
+        );
+      }
+    }
     const rubric = this.fetchActiveRubric(sub.event_id, sub.submission_round)!;
-    const total = computeWeightedTotal(rubric.judging_criteria ?? [], params.drafts);
+    const validationErr = validateRubricDraft(rubric.judging_criteria ?? [], params.drafts, {
+      manualOverride,
+    });
+    if (validationErr) throw new Error(validationErr);
+    const total = computeWeightedTotal(rubric.judging_criteria ?? [], params.drafts, {
+      manualOverride,
+    });
 
     const prev = state.evaluations.find(
       (e) => e.submission_id === sub.id && e.judge_profile_id === profile.id && e.is_active,
@@ -2482,6 +2528,7 @@ export const localSandbox = {
       rubric_version_id: rubric.id,
       version_number: version,
       is_active: true,
+      is_manual_override: manualOverride,
       total_weighted_score: total,
       overall_comment: params.overallComment?.trim() || null,
       submitted_at: new Date().toISOString(),
@@ -2500,20 +2547,29 @@ export const localSandbox = {
     };
   },
 
-  fetchJudgeScores(eventId: string, round: SubmissionRound): JudgeScoreRow[] {
+  fetchJudgeScores(
+    eventId: string,
+    round: SubmissionRound,
+    options?: { includeScoreHistory?: boolean },
+  ): JudgeScoreRow[] {
     const profile = requireSandboxEventRole(eventId, 'judge');
     const ev = state.events.find((e) => e.id === eventId);
+    const includeScoreHistory = Boolean(options?.includeScoreHistory);
     return state.evaluations
       .filter((e) => {
         const sub = state.submissions.find((s) => s.id === e.submission_id);
         return (
-          e.is_active &&
+          (includeScoreHistory || e.is_active) &&
           sub?.event_id === eventId &&
           sub?.submission_round === round &&
           ['final', 'under_evaluation', 'evaluation_completed'].includes(sub.status) &&
           e.judge_profile_id === profile.id
         );
       })
+      .sort(
+        (a, b) =>
+          Number(b.is_active) - Number(a.is_active) || b.version_number - a.version_number,
+      )
       .map((e) => {
         const sub = state.submissions.find((s) => s.id === e.submission_id)!;
         return {
@@ -2525,6 +2581,7 @@ export const localSandbox = {
           is_own_evaluation: true,
           judge_label: 'You',
           version_number: e.version_number,
+          is_active: e.is_active,
           total_weighted_score: e.total_weighted_score,
           submitted_at: e.submitted_at,
           scores: e.scores,
@@ -2846,7 +2903,10 @@ export const localSandbox = {
     if (!prev) throw new Error('Evaluation not found');
     const sub = state.submissions.find((s) => s.id === prev.submission_id)!;
     const rubric = this.fetchActiveRubric(sub.event_id, sub.submission_round)!;
-    const total = computeWeightedTotal(rubric.judging_criteria ?? [], params.drafts);
+    const manualOverride = Boolean(prev.is_manual_override);
+    const total = computeWeightedTotal(rubric.judging_criteria ?? [], params.drafts, {
+      manualOverride,
+    });
     prev.is_active = false;
     const newVersion = prev.version_number + 1;
     const newEval = {
@@ -2856,6 +2916,7 @@ export const localSandbox = {
       rubric_version_id: prev.rubric_version_id,
       version_number: newVersion,
       is_active: true,
+      is_manual_override: manualOverride,
       total_weighted_score: total,
       overall_comment: params.overallComment.trim() || null,
       submitted_at: new Date().toISOString(),

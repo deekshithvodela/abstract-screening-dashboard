@@ -13,7 +13,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { useEventContext } from '../../hooks/useEventContext';
-import { upsertEvent } from '../../services/eventService';
+import { fetchActiveRubric, upsertEvent } from '../../services/eventService';
+import { fetchTeamHeadQueue } from '../../services/evaluationService';
 import {
   bulkExcludeIncompleteJudges,
   fetchEventRankings,
@@ -25,8 +26,14 @@ import {
   toggleIndividualFinalist,
   updateFinalistsBatchRange,
 } from '../../services/rankingService';
-import { RankingJudgeStat, RankingRow } from '../../types/domain';
+import {
+  JudgingCriterion,
+  RankingJudgeStat,
+  RankingRow,
+  TeamHeadSubmissionItem,
+} from '../../types/domain';
 import { downloadCsv } from '../../utils/exportCsv';
+import { buildRankingExportTable } from '../../utils/rankingExport';
 import { formatAccountIdentifier } from '../../utils/usernameAuth';
 import { ConfirmModal } from '../common/ConfirmModal';
 
@@ -42,6 +49,8 @@ export function RankingDashboard() {
 
   const [rows, setRows] = useState<RankingRow[]>([]);
   const [judgeStats, setJudgeStats] = useState<RankingJudgeStat[]>([]);
+  const [teamHeadItems, setTeamHeadItems] = useState<TeamHeadSubmissionItem[]>([]);
+  const [criteria, setCriteria] = useState<JudgingCriterion[]>([]);
   const [showJudgeStats, setShowJudgeStats] = useState(false);
   const [showBatchRange, setShowBatchRange] = useState(false);
   const [rowFilter, setRowFilter] = useState<RankingRowFilter>('all');
@@ -75,12 +84,16 @@ export function RankingDashboard() {
     setLoading(true);
     setError(null);
     try {
-      const [data, stats] = await Promise.all([
+      const [data, stats, rv, queue] = await Promise.all([
         fetchEventRankings(selectedEvent.id, selectedRound),
         fetchRankingJudgeStats(selectedEvent.id, selectedRound),
+        fetchActiveRubric(selectedEvent.id, selectedRound),
+        fetchTeamHeadQueue(selectedEvent.id, selectedRound),
       ]);
       setRows(data);
       setJudgeStats(stats);
+      setCriteria(rv?.judging_criteria ?? []);
+      setTeamHeadItems(queue);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed loading rankings');
     } finally {
@@ -305,87 +318,27 @@ export function RankingDashboard() {
 
   const handleExportCsv = () => {
     if (!selectedEvent) return;
-    const headers = [
-      'Rank',
-      'Tied',
-      'Blind Code',
-      'Participant Name',
-      'Email',
-      ...(showDepartment ? ['Department'] : []),
-      'College',
-      'Abstract Title',
-      'Evaluations Count',
-      'Average Score',
-      'Min Score',
-      'Max Score',
-      'Finalist',
-      'Selection Method',
-    ];
-    const csvRows = rows.map((r) => [
-      r.rank_position,
-      r.is_tied ? 'Yes' : 'No',
-      r.blind_code,
-      r.participant_name,
-      r.participant_email,
-      ...(showDepartment ? [r.department ?? ''] : []),
-      r.college ?? '',
-      r.title,
-      r.evaluations_count,
-      r.avg_weighted_score ?? '',
-      r.min_score ?? '',
-      r.max_score ?? '',
-      r.is_finalist ? 'Finalist' : 'No',
-      r.finalist_selection_method ?? '',
-    ]);
+    const { headers, csvRows } = buildRankingExportTable({
+      rows,
+      judgeStats,
+      teamHeadItems,
+      criteria,
+      showDepartment,
+      finalistsOnly: false,
+    });
     downloadCsv(`${selectedEvent.slug}_${selectedRound}_rankings.csv`, headers, csvRows);
   };
 
   const handleExportFinalistsCsv = () => {
     if (!selectedEvent) return;
-    const finalists = rows.filter((r) => r.is_finalist);
-    const headers = [
-      'Rank',
-      'Tied',
-      'Blind Code',
-      'Participant Name',
-      'Email',
-      ...(showDepartment ? ['Department'] : []),
-      'College',
-      'Team Name',
-      'Team Members',
-      'Abstract Title',
-      'Evaluations Count',
-      'Average Score',
-      'Min Score',
-      'Max Score',
-      'Publication Status',
-      'Selection Method',
-    ];
-    const csvRows = finalists.map((r) => [
-      r.avg_weighted_score !== null ? r.rank_position : '',
-      r.is_tied ? 'Yes' : 'No',
-      r.blind_code,
-      r.participant_name,
-      r.participant_email,
-      ...(showDepartment ? [r.department ?? ''] : []),
-      r.college ?? '',
-      r.team_name ?? '',
-      (r.team_members ?? [])
-        .map((m) => m.full_name)
-        .filter(Boolean)
-        .join('; '),
-      r.title,
-      r.evaluations_count,
-      r.avg_weighted_score ?? '',
-      r.min_score ?? '',
-      r.max_score ?? '',
-      r.finalist_published ? 'Published' : 'Draft Shortlist',
-      r.finalist_selection_method === 'group_range'
-        ? 'Rank Range'
-        : r.finalist_selection_method === 'individual'
-          ? 'Manual'
-          : '',
-    ]);
+    const { headers, csvRows } = buildRankingExportTable({
+      rows,
+      judgeStats,
+      teamHeadItems,
+      criteria,
+      showDepartment,
+      finalistsOnly: true,
+    });
     downloadCsv(`${selectedEvent.slug}_${selectedRound}_finalists.csv`, headers, csvRows);
   };
 

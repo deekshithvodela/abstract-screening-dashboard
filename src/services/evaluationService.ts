@@ -23,6 +23,7 @@ export interface JudgeScoreRow {
   is_own_evaluation: boolean;
   judge_label: string;
   version_number: number;
+  is_active?: boolean;
   total_weighted_score: number;
   submitted_at: string;
   scores: Array<{
@@ -49,7 +50,7 @@ export async function fetchJudgeQueue(
 export async function fetchTeamHeadQueue(
   eventId: string,
   round: SubmissionRound = 'prelims',
-  options?: { includeArchived?: boolean },
+  options?: { includeArchived?: boolean; includeScoreHistory?: boolean },
 ): Promise<TeamHeadSubmissionItem[]> {
   if (isLocalSandboxActive()) return localSandbox.fetchTeamHeadQueue(eventId, round, options);
   const supabase = getSupabaseClient();
@@ -57,6 +58,7 @@ export async function fetchTeamHeadQueue(
     p_event_id: eventId,
     p_round: round,
     ...(options?.includeArchived ? { p_include_archived: true } : {}),
+    ...(options?.includeScoreHistory ? { p_include_score_history: true } : {}),
   });
   if (error) throw new Error(error.message);
   return (data ?? []) as TeamHeadSubmissionItem[];
@@ -67,6 +69,7 @@ export async function submitJudgeEvaluation(params: {
   drafts: Record<string, CriterionDraftValue>;
   overallComment?: string;
   isReevaluation: boolean;
+  manualOverride?: boolean;
 }): Promise<{ evaluation_id: string; version_number: number; total_weighted_score: number }> {
   if (isLocalSandboxActive()) return localSandbox.submitJudgeEvaluation(params);
   const supabase = getSupabaseClient();
@@ -82,6 +85,7 @@ export async function submitJudgeEvaluation(params: {
     p_scores: scoresPayload,
     p_overall_comment: params.overallComment?.trim() || null,
     p_is_reevaluation: params.isReevaluation,
+    ...(params.manualOverride ? { p_manual_override: true } : {}),
   });
 
   if (error) throw new Error(error.message);
@@ -91,12 +95,14 @@ export async function submitJudgeEvaluation(params: {
 export async function fetchJudgeScores(
   eventId: string,
   round: SubmissionRound = 'prelims',
+  options?: { includeScoreHistory?: boolean },
 ): Promise<JudgeScoreRow[]> {
-  if (isLocalSandboxActive()) return localSandbox.fetchJudgeScores(eventId, round);
+  if (isLocalSandboxActive()) return localSandbox.fetchJudgeScores(eventId, round, options);
   const supabase = getSupabaseClient();
   const { data, error } = await supabase.rpc('get_judge_scores', {
     p_event_id: eventId,
     p_round: round,
+    ...(options?.includeScoreHistory ? { p_include_score_history: true } : {}),
   });
   if (error) throw new Error(error.message);
   return (data ?? []) as JudgeScoreRow[];
