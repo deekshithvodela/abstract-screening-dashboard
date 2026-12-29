@@ -4,6 +4,7 @@ import type { StructuredParagraphBlock } from '../types/domain';
 export interface PdfSelectableExtractionResult {
   blocks: StructuredParagraphBlock[];
   pageTexts: string[];
+  pageParagraphs: string[][];
   hasTextLayer: boolean;
   totalPages: number;
 }
@@ -29,7 +30,9 @@ export async function loadPdfJsDocument(pdfBytes: Uint8Array) {
   return { pdfjs, loadingTask, pdfDoc };
 }
 
-function groupTextItemsIntoLines(items: unknown[]): Array<{ y: number; text: string }> {
+function groupTextItemsIntoLines(
+  items: unknown[],
+): Array<{ y: number; text: string; startX: number; endX: number }> {
   const runs: PositionedTextRun[] = [];
   for (const raw of items) {
     if (!raw || typeof raw !== 'object') continue;
@@ -67,10 +70,12 @@ function groupTextItemsIntoLines(items: unknown[]): Array<{ y: number; text: str
       line.runs.sort((a, b) => a.x - b.x);
       let joined = '';
       let prevEndX = Number.NEGATIVE_INFINITY;
+      let startX = line.runs[0]?.x ?? 0;
       for (const r of line.runs) {
         const clean = r.text.replace(/\s+/g, ' ');
         if (!clean.trim()) continue;
         if (joined.length === 0) {
+          startX = r.x;
           joined = clean.trimStart();
         } else {
           const gap = r.x - prevEndX;
@@ -79,9 +84,70 @@ function groupTextItemsIntoLines(items: unknown[]): Array<{ y: number; text: str
         }
         prevEndX = Math.max(prevEndX, r.x + Math.max(r.width, clean.length * 3.5));
       }
-      return { y: line.y, text: joined.replace(/\s+/g, ' ').trim() };
+      return {
+        y: line.y,
+        text: joined.replace(/\s+/g, ' ').trim(),
+        startX,
+        endX: prevEndX,
+      };
     })
     .filter((l) => l.text.length > 0);
+}
+
+/**
+ * Splits PDF page textContent items into well-separated paragraphs (detecting vertical
+ * spacing gaps as well as short heading/bullet transitions).
+ */
+export function extractPageParagraphs(items: unknown[]): string[] {
+  const lines = groupTextItemsIntoLines(items);
+  if (lines.length === 0) return [];
+
+  const gaps: number[] = [];
+  const spans: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    spans.push(Math.max(1, lines[i].endX - lines[i].startX));
+    if (i > 0) {
+      const d = lines[i - 1].y - lines[i].y;
+      if (d > 2 && d < 60) gaps.push(d);
+    }
+  }
+  gaps.sort((a, b) => a - b);
+  spans.sort((a, b) => a - b);
+  const medianGap = gaps.length > 0 ? gaps[Math.floor(gaps.length / 2)] : 14;
+  const maxSpan = spans.length > 0 ? spans[Math.floor(spans.length * 0.85)] : 420;
+  const breakThreshold = Math.max(medianGap * 1.32, medianGap + 3.5);
+
+  const paragraphs: string[] = [];
+  let currentPara: string[] = [lines[0].text];
+
+  for (let i = 1; i < lines.length; i++) {
+    const prev = lines[i - 1];
+    const curr = lines[i];
+    const verticalGap = prev.y - curr.y;
+    const prevShortLine = prev.endX - prev.startX < maxSpan * 0.68;
+    const prevEndsBoundary = /[:.!?]$/.test(prev.text);
+    const currLooksListOrHeading =
+      /^(\d+[.)]|[•\-*]|\(?[a-z]\)|(?:abstract|introduction|background|methods?|methodology|results?|discussion|conclusion|references|objectives?|case|summary)\b)/i.test(
+        curr.text,
+      );
+
+    if (
+      verticalGap > breakThreshold ||
+      (prevShortLine && prevEndsBoundary && verticalGap >= medianGap * 0.92) ||
+      (currLooksListOrHeading && verticalGap >= medianGap * 0.95 && prevShortLine)
+    ) {
+      paragraphs.push(currentPara.join(' ').replace(/\s+/g, ' ').trim());
+      currentPara = [curr.text];
+    } else {
+      currentPara.push(curr.text);
+    }
+  }
+
+  if (currentPara.length > 0) {
+    paragraphs.push(currentPara.join(' ').replace(/\s+/g, ' ').trim());
+  }
+
+  return paragraphs.filter(Boolean);
 }
 
 /**
@@ -96,43 +162,15 @@ export async function extractPdfTextBlocks(
   try {
     const blocks: StructuredParagraphBlock[] = [];
     const pageTexts: string[] = [];
+    const pageParagraphs: string[][] = [];
     let blockIdx = 0;
 
     for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
       const page = await pdfDoc.getPage(pageNum);
       try {
         const textContent = await page.getTextContent();
-        const lines = groupTextItemsIntoLines(textContent.items);
-        if (lines.length === 0) {
-          pageTexts.push('');
-          continue;
-        }
-
-        const gaps: number[] = [];
-        for (let i = 1; i < lines.length; i++) {
-          const d = lines[i - 1].y - lines[i].y;
-          if (d > 2 && d < 60) gaps.push(d);
-        }
-        gaps.sort((a, b) => a - b);
-        const medianGap = gaps.length > 0 ? gaps[Math.floor(gaps.length / 2)] : 14;
-        const breakThreshold = Math.max(medianGap * 1.45, medianGap + 5);
-
-        const pageParagraphs: string[] = [];
-        let currentPara: string[] = [lines[0].text];
-        for (let i = 1; i < lines.length; i++) {
-          const verticalGap = lines[i - 1].y - lines[i].y;
-          if (verticalGap > breakThreshold) {
-            pageParagraphs.push(currentPara.join(' ').replace(/\s+/g, ' ').trim());
-            currentPara = [lines[i].text];
-          } else {
-            currentPara.push(lines[i].text);
-          }
-        }
-        if (currentPara.length > 0) {
-          pageParagraphs.push(currentPara.join(' ').replace(/\s+/g, ' ').trim());
-        }
-
-        const filtered = pageParagraphs.filter(Boolean);
+        const filtered = extractPageParagraphs(textContent.items);
+        pageParagraphs.push(filtered);
         pageTexts.push(filtered.join('\n\n'));
         for (const paraText of filtered) {
           blocks.push({
@@ -149,6 +187,7 @@ export async function extractPdfTextBlocks(
     return {
       blocks,
       pageTexts,
+      pageParagraphs,
       hasTextLayer: blocks.length > 0,
       totalPages: pdfDoc.numPages,
     };

@@ -7,6 +7,7 @@ import {
   fetchChroniclesRenderMedia,
   fetchChroniclesShortlistedFallback,
   fetchChroniclesSubmissions,
+  fetchScreeningFileMedia,
   triggerChroniclesExtraction,
 } from '../../services/evaluationService';
 import {
@@ -23,9 +24,14 @@ import {
 } from '../../utils/pdfToImages';
 import { DriveEmbedViewer } from '../screening/DriveEmbedViewer';
 import { StructuredCopyReader } from '../screening/StructuredCopyReader';
+import { ChroniclesMetadataBar } from './ChroniclesMetadataBar';
 import { ChroniclesSidebar } from './ChroniclesSidebar';
 
 type ChroniclesWorkspaceView = 'copy_paste' | 'preview';
+
+function isClientHandledBinary(filename?: string | null): boolean {
+  return /\.(pdf|ppt|pptx|odp|txt|png|jpe?g|webp)$/i.test((filename ?? '').trim());
+}
 
 function normalizeDedupKey(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -112,6 +118,9 @@ export function KakatiyaChroniclesPage() {
   const [loading, setLoading] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [clientBlocksById, setClientBlocksById] = useState<Record<string, StructuredContentBlock[]>>({});
+  const [clientExtractStatusById, setClientExtractStatusById] = useState<
+    Record<string, { state: 'loading' | 'scanned' | 'error'; message: string }>
+  >({});
   const [renderingImages, setRenderingImages] = useState(false);
   const [renderedImages, setRenderedImages] = useState<RenderedPosterImage[]>([]);
   const [imageError, setImageError] = useState<string | null>(null);
@@ -119,7 +128,7 @@ export function KakatiyaChroniclesPage() {
   const [updatingConfig, setUpdatingConfig] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const autoExtractedIdsRef = useRef<Set<string>>(new Set());
-  const triedClientExtractRef = useRef<Set<string>>(new Set());
+  const completedClientIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (chroniclesEvents.length === 0) {
@@ -145,20 +154,26 @@ export function KakatiyaChroniclesPage() {
   const activeDisplayMode: ChroniclesDisplayMode =
     activeEvent?.chronicles_display_mode ?? 'structured_text';
 
-  const loadSubmissions = useCallback(async () => {
-    if (!activeEventId) {
-      setItems([]);
+  const loadSubmissions = useCallback(
+    async (preserveSubmissionId?: string) => {
+      if (!activeEventId) {
+        setItems([]);
+        setBackupNotice(null);
+        return;
+      }
+      setLoading(true);
+      setError(null);
       setBackupNotice(null);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    setBackupNotice(null);
-    try {
-      const data = await fetchChroniclesSubmissions(activeEventId, activeRound);
-      setItems(data);
-      setSelectedIndex(0);
-    } catch (primaryErr) {
+      try {
+        const data = await fetchChroniclesSubmissions(activeEventId, activeRound);
+        setItems(data);
+        if (preserveSubmissionId) {
+          const preservedIdx = data.findIndex((d) => d.submission_id === preserveSubmissionId);
+          setSelectedIndex(preservedIdx >= 0 ? preservedIdx : 0);
+        } else {
+          setSelectedIndex(0);
+        }
+      } catch (primaryErr) {
       const primaryMessage =
         primaryErr instanceof Error ? primaryErr.message : 'Failed loading Kakatiya Chronicles content';
       try {
@@ -196,11 +211,29 @@ export function KakatiyaChroniclesPage() {
   const handleExtractOnDemand = useCallback(
     async (force = true) => {
       if (!currentItem) return;
+      const subId = currentItem.submission_id;
+      if (force) {
+        completedClientIdsRef.current.delete(subId);
+        setClientExtractStatusById((prev) => {
+          const next = { ...prev };
+          delete next[subId];
+          return next;
+        });
+      }
+      if (isClientHandledBinary(currentItem.original_filename)) {
+        // Trigger clean client-side extraction pass for PDF/PPT/Text binaries
+        setClientBlocksById((prev) => {
+          const next = { ...prev };
+          delete next[subId];
+          return next;
+        });
+        return;
+      }
       setExtracting(true);
       setError(null);
       try {
-        await triggerChroniclesExtraction(currentItem.submission_id, force);
-        await loadSubmissions();
+        await triggerChroniclesExtraction(subId, force);
+        await loadSubmissions(subId);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Extraction failed');
       } finally {
@@ -210,10 +243,11 @@ export function KakatiyaChroniclesPage() {
     [currentItem, loadSubmissions],
   );
 
-  // Auto-extract any unextracted or legacy v1 shortlisted entry when in Text mode
+  // Auto-extract any unextracted or legacy v1 DOC/DOCX/Google Doc entry when in Text mode
   useEffect(() => {
     if (activeDisplayMode === 'image') return;
     if (!currentItem || loading || extracting) return;
+    if (isClientHandledBinary(currentItem.original_filename)) return;
     const needsAutoExtract =
       currentItem.structured_status === 'not_applicable' ||
       currentItem.structured_status === 'pending' ||
@@ -226,56 +260,124 @@ export function KakatiyaChroniclesPage() {
     handleExtractOnDemand(false);
   }, [activeDisplayMode, currentItem, loading, extracting, handleExtractOnDemand]);
 
-  // Client-side selectable PDF / text extraction fallback for Copy-Paste View when server
-  // DOCX extraction does not produce blocks (e.g. .pdf, .ppt, .pptx, Google Slides, .txt)
+  // Client-side selectable PDF / Office / text extraction fallback for Copy-Paste View
+  // (reuses cached screening media stream first, with direct Chronicles fallback).
+  const currentSubId = currentItem?.submission_id ?? '';
+  const hasCurrentServerBlocks =
+    Array.isArray(currentItem?.structured_content) && currentItem.structured_content.length > 0;
+  const currentClientBlocksCount = currentSubId ? (clientBlocksById[currentSubId]?.length ?? 0) : 0;
+
   useEffect(() => {
     if (activeDisplayMode === 'image' || workspaceView !== 'copy_paste') return;
     if (!currentItem || loading || extracting) return;
-    const hasServerBlocks =
-      Array.isArray(currentItem.structured_content) && currentItem.structured_content.length > 0;
-    if (hasServerBlocks) return;
-    if (clientBlocksById[currentItem.submission_id]) return;
-    if (triedClientExtractRef.current.has(currentItem.submission_id)) return;
-    if (currentItem.structured_status === 'pending' || currentItem.structured_status === 'processing') {
-      return;
-    }
+    if (hasCurrentServerBlocks || currentClientBlocksCount > 0) return;
+    const subId = currentItem.submission_id;
+    if (completedClientIdsRef.current.has(subId)) return;
 
     let cancelled = false;
-    triedClientExtractRef.current.add(currentItem.submission_id);
-    const subId = currentItem.submission_id;
+    setClientExtractStatusById((prev) => ({
+      ...prev,
+      [subId]: { state: 'loading', message: 'Extracting selectable text from document…' },
+    }));
 
     (async () => {
       try {
-        const media = await fetchChroniclesRenderMedia(subId);
+        let media = await fetchScreeningFileMedia(subId, 'primary').catch(() => ({
+          bytes: new Uint8Array(),
+          contentType: '',
+        }));
+        if (!media.bytes || media.bytes.byteLength === 0) {
+          media = await fetchChroniclesRenderMedia(subId);
+        }
         if (cancelled) return;
+
         const ctype = (media.contentType || '').toLowerCase();
         if (ctype.includes('pdf') && media.bytes.byteLength > 0) {
           const parsed = await extractPdfTextBlocks(media.bytes);
-          if (!cancelled && parsed.blocks.length > 0) {
+          if (cancelled) return;
+          completedClientIdsRef.current.add(subId);
+          if (parsed.blocks.length > 0) {
             setClientBlocksById((prev) => ({ ...prev, [subId]: parsed.blocks }));
+            setClientExtractStatusById((prev) => {
+              const next = { ...prev };
+              delete next[subId];
+              return next;
+            });
+          } else {
+            setClientExtractStatusById((prev) => ({
+              ...prev,
+              [subId]: {
+                state: 'scanned',
+                message:
+                  'This PDF appears to be a scanned image without extractable text. View pages in Document Preview or switch event mode to High-Res Image.',
+              },
+            }));
           }
-        } else if (ctype.startsWith('text/') && media.bytes.byteLength > 0) {
+          return;
+        }
+
+        if (ctype.startsWith('text/') && media.bytes.byteLength > 0) {
           const decoded = new TextDecoder('utf-8').decode(media.bytes);
           const paras = decoded
             .split(/\n{2,}/)
             .map((p) => p.replace(/\s+/g, ' ').trim())
             .filter(Boolean);
-          if (!cancelled && paras.length > 0) {
+          completedClientIdsRef.current.add(subId);
+          if (paras.length > 0) {
             setClientBlocksById((prev) => ({
               ...prev,
               [subId]: paras.map((text, idx) => ({ type: 'paragraph', index: idx, text })),
             }));
+            setClientExtractStatusById((prev) => {
+              const next = { ...prev };
+              delete next[subId];
+              return next;
+            });
+          } else {
+            setClientExtractStatusById((prev) => {
+              const next = { ...prev };
+              delete next[subId];
+              return next;
+            });
           }
+          return;
         }
-      } catch {
-        // Leave fallback message cleanly if client extraction is unavailable
+
+        completedClientIdsRef.current.add(subId);
+        setClientExtractStatusById((prev) => {
+          const next = { ...prev };
+          delete next[subId];
+          return next;
+        });
+      } catch (err) {
+        if (cancelled) return;
+        completedClientIdsRef.current.add(subId);
+        setClientExtractStatusById((prev) => ({
+          ...prev,
+          [subId]: {
+            state: 'error',
+            message:
+              err instanceof Error
+                ? `Unable to extract PDF text automatically (${err.message}). Try Document Preview or Open Original Preview.`
+                : 'Unable to extract PDF text automatically. Try Document Preview or Open Original Preview.',
+          },
+        }));
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [activeDisplayMode, workspaceView, currentItem, loading, extracting, clientBlocksById]);
+  }, [
+    activeDisplayMode,
+    workspaceView,
+    currentSubId,
+    currentItem,
+    hasCurrentServerBlocks,
+    currentClientBlocksCount,
+    loading,
+    extracting,
+  ]);
 
   // Keyboard arrow stepping (Left/Right) when focus is not inside a form control
   useEffect(() => {
@@ -680,7 +782,8 @@ export function KakatiyaChroniclesPage() {
                       </button>
                     </div>
 
-                    {workspaceView === 'copy_paste' &&
+                    {isAdmin &&
+                      workspaceView === 'copy_paste' &&
                       (activeDisplayMode === 'image' ? (
                         <button
                           type="button"
@@ -709,6 +812,26 @@ export function KakatiyaChroniclesPage() {
                   </div>
                 </div>
 
+                {/* Shared Metadata Copy Strip + Always-Visible #181818 QR Code (visible in BOTH Copy-Paste View & Document Preview) */}
+                <ChroniclesMetadataBar
+                  submissionMeta={{
+                    title: currentItem.title,
+                    authorsText: teamMeta.authorsText,
+                    teamName: currentItem.team_name ?? null,
+                    college: teamMeta.collegeText || currentItem.college,
+                    department: currentItem.department,
+                  }}
+                  driveFileId={currentItem.drive_file_id}
+                  previewUrl={currentItem.drive_preview_url}
+                  statusLabel={
+                    workspaceView === 'preview'
+                      ? 'Document Preview & Candidate Details'
+                      : activeDisplayMode === 'image'
+                        ? `Poster Images (${renderedImages.length})`
+                        : `Selectable Text (${effectiveBlocks?.length ?? 0} block${(effectiveBlocks?.length ?? 0) === 1 ? '' : 's'})`
+                  }
+                />
+
                 {workspaceView === 'preview' ? (
                   <DriveEmbedViewer
                     previewUrl={currentItem.drive_preview_url}
@@ -716,6 +839,7 @@ export function KakatiyaChroniclesPage() {
                     title={currentItem.title}
                     allowForceRefresh={isAdmin}
                     preferSelectableText={true}
+                    structuredBlocks={effectiveBlocks}
                     screeningMediaContext={{
                       submissionId: currentItem.submission_id,
                       slotKey: 'primary',
@@ -732,7 +856,10 @@ export function KakatiyaChroniclesPage() {
                     renderedImages={renderedImages}
                     imageLoading={renderingImages}
                     imageError={imageError}
-                    collapsibleQr={true}
+                    hideMetaBar={true}
+                    clientStatusMessage={
+                      clientExtractStatusById[currentItem.submission_id]?.message ?? null
+                    }
                     submissionMeta={{
                       title: currentItem.title,
                       authorsText: teamMeta.authorsText,

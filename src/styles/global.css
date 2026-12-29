@@ -930,14 +930,31 @@ input[type='file']::file-selector-button:hover:not(:disabled) {
 }
 
 .selectable-pdf-plain-body {
-  padding: 16px 20px;
+  padding: 18px 22px;
   font-size: 13.5px;
   line-height: 1.65;
   color: #1c2e38;
   background: #ffffff;
-  white-space: pre-wrap;
   user-select: text;
   cursor: text;
+}
+
+.selectable-pdf-plain-para {
+  margin: 0 0 12px 0;
+  white-space: pre-wrap;
+}
+
+.selectable-pdf-plain-para:last-child {
+  margin-bottom: 0;
+}
+
+.selectable-pdf-plain-list {
+  margin: 0 0 12px 22px;
+  padding: 0;
+}
+
+.selectable-pdf-plain-list li {
+  margin-bottom: 4px;
 }
 
 .selectable-pdf-canvas-wrap {
@@ -951,19 +968,45 @@ input[type='file']::file-selector-button:hover:not(:disabled) {
 .selectable-pdf-canvas-wrap canvas {
   display: block;
   width: 100%;
-  height: auto;
+  height: 100%;
 }
 
 .pdf-text-layer {
+  color-scheme: only light;
   position: absolute;
+  text-align: initial;
   inset: 0;
-  overflow: hidden;
+  overflow: clip;
+  opacity: 1;
   line-height: 1;
-  text-size-adjust: none;
+  letter-spacing: normal;
+  word-spacing: normal;
+  -webkit-text-size-adjust: none;
+     -moz-text-size-adjust: none;
+          text-size-adjust: none;
   forced-color-adjust: none;
   transform-origin: 0 0;
   user-select: text;
   z-index: 2;
+  --min-font-size: 1;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.pdf-text-layer > :not(.markedContent),
+.pdf-text-layer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.pdf-text-layer .markedContent {
+  display: contents;
 }
 
 .pdf-text-layer span,
@@ -973,7 +1016,9 @@ input[type='file']::file-selector-button:hover:not(:disabled) {
   white-space: pre;
   cursor: text;
   transform-origin: 0% 0%;
-  user-select: text;
+  -webkit-user-select: text;
+     -moz-user-select: text;
+          user-select: text;
 }
 
 .pdf-text-layer ::selection {

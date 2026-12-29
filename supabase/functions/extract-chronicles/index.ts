@@ -249,7 +249,7 @@ async function streamSubmissionFileBinary(params: {
   const rawBytes = await driveClient.downloadFileBytes(trimmedId);
   const ext = getFileExtensionLower(originalFilename);
 
-  if (ext === '.pdf') {
+  if (ext === '.pdf' || resolvedDriveMime === 'application/pdf') {
     return new Response(new Uint8Array(rawBytes), {
       status: 200,
       headers: {

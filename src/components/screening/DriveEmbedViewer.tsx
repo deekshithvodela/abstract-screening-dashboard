@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { ExternalLink, Maximize2, Minimize2, RefreshCw } from 'lucide-react';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { buildDriveOpenUrl, buildDrivePreviewUrl } from '../../utils/driveUrl';
+import type { StructuredContentBlock } from '../../types/domain';
 import {
   type CachedNativeMedia,
   getCachedScreeningMedia,
@@ -20,6 +21,7 @@ interface DriveEmbedViewerProps {
   hideExternalLink?: boolean;
   allowForceRefresh?: boolean;
   preferSelectableText?: boolean;
+  structuredBlocks?: StructuredContentBlock[] | null;
   screeningMediaContext?: {
     submissionId: string;
     slotKey?: string;
@@ -44,6 +46,7 @@ export function DriveEmbedViewer({
   hideExternalLink = false,
   allowForceRefresh = false,
   preferSelectableText = false,
+  structuredBlocks = null,
   screeningMediaContext = null,
 }: DriveEmbedViewerProps) {
   const mediaSubmissionId = screeningMediaContext?.submissionId ?? null;
@@ -445,6 +448,7 @@ export function DriveEmbedViewer({
                 <SelectablePdfViewer
                   pdfBytes={nativePayload.pdfBytes}
                   title={nativePayload.title || title}
+                  structuredBlocks={structuredBlocks}
                 />
               )}
 

@@ -117,10 +117,7 @@ describe('Section 73 — Selectable Document View, Rendered/Unrendered Chips & C
     expect(screen.queryByText(/^Pending$/i)).toBeNull();
     expect(screen.queryByText(/Copy Ready/i)).toBeNull();
 
-    // QR Code drawer starts hidden to keep workspace clean; clicking QR Code reveals it
-    expect(screen.queryByRole('region', { name: /Drive Preview QR Code/i })).toBeNull();
-    const qrToggle = await screen.findByRole('button', { name: /QR Code/i });
-    fireEvent.click(qrToggle);
+    // QR Code is always visible cleanly above content with #181818 color
     expect(await screen.findByRole('region', { name: /Drive Preview QR Code/i })).toBeInTheDocument();
     expect(qrSpy).toHaveBeenCalledWith(
       expect.stringContaining('drive-id-1'),
@@ -185,6 +182,7 @@ describe('Section 73 — Selectable Document View, Rendered/Unrendered Chips & C
         { type: 'paragraph', index: 0, text: 'Extracted slide paragraph from converted PDF stream.' },
       ],
       pageTexts: ['Extracted slide paragraph from converted PDF stream.'],
+      pageParagraphs: [['Extracted slide paragraph from converted PDF stream.']],
       hasTextLayer: true,
       totalPages: 1,
     });
