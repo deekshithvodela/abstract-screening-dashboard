@@ -1,6 +1,11 @@
 import { ReactNode, useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Download, ExternalLink, QrCode } from 'lucide-react';
-import { copyImageToClipboard, copyPlainText } from '../../utils/clipboard';
+import {
+  copyImageToClipboard,
+  copyPlainText,
+  copyPngBlobToClipboard,
+  dataUrlToBlob,
+} from '../../utils/clipboard';
 import { buildDrivePreviewUrl } from '../../utils/driveUrl';
 import type { StructuredSubmissionMeta } from '../screening/StructuredCopyReader';
 
@@ -24,6 +29,7 @@ export function ChroniclesMetadataBar({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [qrPngBlob, setQrPngBlob] = useState<Blob | null>(null);
 
   const originalPreviewHref = hideExternalLinks
     ? null
@@ -37,6 +43,7 @@ export function ChroniclesMetadataBar({
     let active = true;
     if (!originalPreviewHref) {
       setQrDataUrl(null);
+      setQrPngBlob(null);
       return;
     }
     import('qrcode')
@@ -48,10 +55,14 @@ export function ChroniclesMetadataBar({
         }),
       )
       .then((url) => {
-        if (active) setQrDataUrl(url);
+        if (!active) return;
+        setQrDataUrl(url);
+        setQrPngBlob(dataUrlToBlob(url));
       })
       .catch(() => {
-        if (active) setQrDataUrl(null);
+        if (!active) return;
+        setQrDataUrl(null);
+        setQrPngBlob(null);
       });
     return () => {
       active = false;
@@ -68,10 +79,13 @@ export function ChroniclesMetadataBar({
 
   const metaFields = useMemo(() => {
     if (!submissionMeta) return [];
-    const fields: Array<{ key: string; label: string; value: string }> = [
-      { key: 'title', label: 'Abstract Title', value: submissionMeta.title.trim() },
-      { key: 'authors', label: 'Author Name(s)', value: submissionMeta.authorsText.trim() },
-    ];
+    const fields: Array<{ key: string; label: string; value: string }> = [];
+    if (submissionMeta.title?.trim()) {
+      fields.push({ key: 'title', label: 'Abstract Title', value: submissionMeta.title.trim() });
+    }
+    if (submissionMeta.authorsText?.trim()) {
+      fields.push({ key: 'authors', label: 'Author Name(s)', value: submissionMeta.authorsText.trim() });
+    }
     if (submissionMeta.teamName?.trim()) {
       fields.push({ key: 'team', label: 'Team', value: submissionMeta.teamName.trim() });
     }
@@ -115,7 +129,11 @@ export function ChroniclesMetadataBar({
   const handleCopyQr = async () => {
     if (!qrDataUrl) return;
     try {
-      await copyImageToClipboard(qrDataUrl);
+      if (qrPngBlob) {
+        await copyPngBlobToClipboard(qrPngBlob, qrDataUrl);
+      } else {
+        await copyImageToClipboard(qrDataUrl);
+      }
       markCopied('qr');
     } catch (err) {
       setCopyError(
@@ -126,178 +144,113 @@ export function ChroniclesMetadataBar({
     }
   };
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', minWidth: 0 }}>
-      {(statusLabel || metaFields.length > 0 || extraActions || originalPreviewHref) && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '8px',
-            flexWrap: 'wrap',
-            padding: '7px 10px',
-            background: 'var(--surface-subtle)',
-            borderRadius: '6px',
-            border: '1px solid var(--border)',
-          }}
-        >
-          <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>
-            {statusLabel ?? 'Submission Details & Quick Copy'}
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-            {metaFields.length > 0 && (
-              <button type="button" className="btn btn-sm" onClick={handleCopyAllMetadata}>
-                {copiedId === 'meta-all' ? <Check size={13} /> : <Copy size={13} />}
-                {copiedId === 'meta-all' ? 'Metadata Copied!' : 'Copy All Metadata'}
-              </button>
-            )}
-            {extraActions}
-            {originalPreviewHref && (
-              <a
-                href={originalPreviewHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="btn btn-sm"
-              >
-                <ExternalLink size={13} />
-                Open Original Preview
-              </a>
-            )}
-          </div>
-        </div>
-      )}
+  const hasDetails = metaFields.length > 0 || Boolean(extraActions) || Boolean(originalPreviewHref);
+  if (!hasDetails && !(originalPreviewHref && qrDataUrl)) {
+    return null;
+  }
 
+  return (
+    <div className="chronicles-meta-sheet">
       {originalPreviewHref && qrDataUrl && (
-        <div className="qr-preview-card" role="region" aria-label="Drive Preview QR Code">
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '12px',
-              minWidth: 0,
-              flex: '1 1 220px',
-            }}
-          >
+        <div className="chronicles-qr-strip" role="region" aria-label="Drive Preview QR Code">
+          <div className="chronicles-qr-left">
             <img
               src={qrDataUrl}
               alt="Drive Preview QR Code"
-              width={76}
-              height={76}
-              style={{
-                width: '76px',
-                height: '76px',
-                border: '1px solid var(--border)',
-                borderRadius: '6px',
-                display: 'block',
-                flexShrink: 0,
-              }}
+              width={64}
+              height={64}
+              className="chronicles-qr-img"
             />
             <div style={{ minWidth: 0 }}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  fontSize: '12.5px',
-                  fontWeight: 700,
-                }}
-              >
-                <QrCode size={14} color="var(--primary)" />
-                Drive Preview Link QR Code
+              <div className="chronicles-qr-title">
+                <QrCode size={13} color="var(--primary)" aria-hidden="true" />
+                <span>Drive Preview Link QR Code</span>
               </div>
-              <div
-                style={{
-                  fontSize: '11px',
-                  color: 'var(--text-muted)',
-                  marginTop: '2px',
-                  wordBreak: 'break-all',
-                }}
-              >
-                {originalPreviewHref}
-              </div>
+              <div className="chronicles-qr-url">{originalPreviewHref}</div>
             </div>
           </div>
 
-          <div className="qr-preview-actions">
+          <div className="chronicles-qr-actions">
             <button
               type="button"
-              className={`btn btn-sm ${copiedId === 'qr' ? 'btn-primary' : ''}`}
+              className={`btn btn-sm btn-ghost-compact ${copiedId === 'qr' ? 'btn-primary' : ''}`}
               onClick={handleCopyQr}
             >
               {copiedId === 'qr' ? <Check size={13} /> : <Copy size={13} />}
-              {copiedId === 'qr' ? 'Copied QR!' : 'Copy QR Image'}
+              <span>{copiedId === 'qr' ? 'Copied' : 'Copy QR Image'}</span>
             </button>
-            <a href={qrDataUrl} download="drive-preview-qr.png" className="btn btn-sm">
+            <a href={qrDataUrl} download="drive-preview-qr.png" className="btn btn-sm btn-ghost-compact">
               <Download size={13} />
-              Download QR
+              <span>Download QR</span>
             </a>
           </div>
         </div>
       )}
 
       {copyError && (
-        <div className="alert warning" role="alert">
+        <div className="alert warning" role="alert" style={{ margin: '8px 12px 0' }}>
           {copyError}
         </div>
       )}
 
-      {metaFields.length > 0 && (
-        <div
-          className="structured-meta-grid"
-          aria-label="Submission metadata copy blocks"
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
-            gap: '6px',
-          }}
-        >
-          {metaFields.map((field) => {
-            const isCopied = copiedId === `meta-${field.key}`;
-            return (
-              <div
-                key={field.key}
-                className="structured-paragraph-card"
-                style={{ padding: '7px 10px', alignItems: 'center' }}
-              >
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div
-                    style={{
-                      fontSize: '10px',
-                      fontWeight: 700,
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.03em',
-                      color: 'var(--text-muted)',
-                    }}
-                  >
-                    {field.label}
-                  </div>
-                  <div
-                    style={{
-                      fontSize: '12.5px',
-                      fontWeight: 600,
-                      color: 'var(--text)',
-                      overflowWrap: 'anywhere',
-                    }}
-                  >
-                    {field.value}
-                  </div>
-                </div>
+      <div className="chronicles-details-rows">
+        {(statusLabel || metaFields.length > 0 || extraActions || originalPreviewHref) && (
+          <div className="chronicles-meta-head">
+            <span className="chronicles-meta-head-label">
+              {statusLabel ?? 'Candidate Details & Quick Copy'}
+            </span>
+            <div className="chronicles-meta-head-actions">
+              {metaFields.length > 0 && (
                 <button
                   type="button"
-                  className={`btn btn-sm ${isCopied ? 'btn-primary' : ''}`}
-                  style={{ flexShrink: 0, minHeight: '28px', padding: '2px 8px', fontSize: '11.5px' }}
-                  aria-label={`Copy ${field.label}`}
-                  onClick={() => handleCopyMetaField(field.key, field.value)}
+                  className="btn btn-sm btn-ghost-compact"
+                  onClick={handleCopyAllMetadata}
                 >
-                  {isCopied ? <Check size={12} /> : <Copy size={12} />}
-                  {isCopied ? 'Copied' : 'Copy'}
+                  {copiedId === 'meta-all' ? <Check size={12} /> : <Copy size={12} />}
+                  <span>{copiedId === 'meta-all' ? 'Copied!' : 'Copy All Metadata'}</span>
                 </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
+              )}
+              {extraActions}
+              {originalPreviewHref && (
+                <a
+                  href={originalPreviewHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-sm btn-ghost-compact"
+                >
+                  <ExternalLink size={12} />
+                  <span>Open Original Preview</span>
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+
+        {metaFields.length > 0 && (
+          <div className="structured-meta-grid" aria-label="Submission metadata copy blocks">
+            {metaFields.map((field) => {
+              const isCopied = copiedId === `meta-${field.key}`;
+              return (
+                <div key={field.key} className="chronicles-kv-row">
+                  <div className="chronicles-kv-body">
+                    <div className="chronicles-kv-label">{field.label}</div>
+                    <div className="chronicles-kv-value">{field.value}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`btn btn-sm btn-ghost-compact btn-icon-copy ${isCopied ? 'btn-primary' : ''}`}
+                    aria-label={`Copy ${field.label}`}
+                    title={`Copy ${field.label}`}
+                    onClick={() => handleCopyMetaField(field.key, field.value)}
+                  >
+                    {isCopied ? <Check size={13} /> : <Copy size={13} />}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

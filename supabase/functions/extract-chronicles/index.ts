@@ -666,6 +666,7 @@ Deno.serve(async (req) => {
 
       const rec = fileRow as unknown as SubmissionFileWithContext & {
         extracted_media?: Array<{ driveFileId?: string; mimeType?: string }> | null;
+        structured_content?: Array<{ type?: string; driveFileId?: string; mimeType?: string }> | null;
         submissions: SubmissionFileWithContext['submissions'] & {
           participant_id: string;
           events: SubmissionFileWithContext['submissions']['events'] & {
@@ -711,7 +712,10 @@ Deno.serve(async (req) => {
           throw new HttpError('Invalid Drive asset identifier', 400, 'INVALID_FILE_ID');
         }
         const mediaList = Array.isArray(rec.extracted_media) ? rec.extracted_media : [];
-        const matchedAsset = mediaList.find((m) => m.driveFileId === assetFileId);
+        const contentBlocks = Array.isArray(rec.structured_content) ? rec.structured_content : [];
+        const matchedAsset =
+          mediaList.find((m) => m?.driveFileId === assetFileId) ??
+          contentBlocks.find((b) => b?.type === 'image' && b?.driveFileId === assetFileId);
         if (!matchedAsset && assetFileId !== rec.object_path_or_file_id.trim()) {
           throw new HttpError('Asset does not belong to this submission', 403, 'FORBIDDEN');
         }

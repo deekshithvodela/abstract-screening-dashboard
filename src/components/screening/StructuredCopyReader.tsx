@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
-import { Check, Copy, Download, Image as ImageIcon } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Copy, Download, Image as ImageIcon, RefreshCw } from 'lucide-react';
 import { normalizeStructuredBlocks } from '../../../supabase/functions/_shared/listGrouping';
 import { fetchChroniclesAssetBlob } from '../../services/evaluationService';
 import {
   ChroniclesDisplayMode,
   StructuredContentBlock,
+  StructuredImageBlock,
   StructuredListBlock,
 } from '../../types/domain';
 import {
@@ -19,6 +20,271 @@ import {
 import { buildDrivePreviewUrl } from '../../utils/driveUrl';
 import { RenderedPosterImage } from '../../utils/pdfToImages';
 import { ChroniclesMetadataBar } from '../chronicles/ChroniclesMetadataBar';
+
+interface CachedChroniclesAsset {
+  blob: Blob;
+  objectUrl: string;
+}
+
+const MAX_CACHED_CHRONICLES_ASSETS = 60;
+const chroniclesAssetCache = new Map<string, CachedChroniclesAsset>();
+const chroniclesAssetInflight = new Map<string, Promise<CachedChroniclesAsset>>();
+
+export function clearChroniclesAssetCache(): void {
+  for (const entry of chroniclesAssetCache.values()) {
+    if (entry.objectUrl.startsWith('blob:') && typeof URL.revokeObjectURL === 'function') {
+      try {
+        URL.revokeObjectURL(entry.objectUrl);
+      } catch {
+        // ignore object URL revocation failures
+      }
+    }
+  }
+  chroniclesAssetCache.clear();
+  chroniclesAssetInflight.clear();
+}
+
+function blobToPreviewUrl(blob: Blob): Promise<string> {
+  if (typeof URL.createObjectURL === 'function') {
+    return Promise.resolve(URL.createObjectURL(blob));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      typeof reader.result === 'string'
+        ? resolve(reader.result)
+        : reject(new Error('Unable to convert image blob to preview URL'));
+    reader.onerror = () => reject(new Error('Unable to read image blob'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function setCachedChroniclesAsset(key: string, entry: CachedChroniclesAsset): void {
+  if (chroniclesAssetCache.size >= MAX_CACHED_CHRONICLES_ASSETS) {
+    const oldestKey = chroniclesAssetCache.keys().next().value;
+    if (oldestKey) {
+      const oldest = chroniclesAssetCache.get(oldestKey);
+      chroniclesAssetCache.delete(oldestKey);
+      if (oldest && oldest.objectUrl.startsWith('blob:') && typeof URL.revokeObjectURL === 'function') {
+        try {
+          URL.revokeObjectURL(oldest.objectUrl);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  chroniclesAssetCache.set(key, entry);
+}
+
+async function loadChroniclesAsset(
+  submissionId: string,
+  driveFileId: string,
+  forceRefresh = false,
+): Promise<CachedChroniclesAsset> {
+  const key = `${submissionId}:${driveFileId}`;
+  if (!forceRefresh) {
+    const existing = chroniclesAssetCache.get(key);
+    if (existing) return existing;
+    const inflight = chroniclesAssetInflight.get(key);
+    if (inflight) return inflight;
+  }
+
+  const req = fetchChroniclesAssetBlob(submissionId, driveFileId)
+    .then(async (blob) => {
+      const objectUrl = await blobToPreviewUrl(blob);
+      const entry = { blob, objectUrl };
+      setCachedChroniclesAsset(key, entry);
+      chroniclesAssetInflight.delete(key);
+      return entry;
+    })
+    .catch((err) => {
+      chroniclesAssetInflight.delete(key);
+      throw err;
+    });
+
+  chroniclesAssetInflight.set(key, req);
+  return req;
+}
+
+interface ExtractedDocImageCardProps {
+  block: StructuredImageBlock;
+  submissionId?: string | null;
+  isCopied: boolean;
+  onCopyBlob: (key: string, blob: Blob) => void;
+  onCopyUrl: (key: string, url: string | null, driveAssetId?: string | null) => void;
+}
+
+function ExtractedDocImageCard({
+  block,
+  submissionId,
+  isCopied,
+  onCopyBlob,
+  onCopyUrl,
+}: ExtractedDocImageCardProps) {
+  const imgKey = `img-${block.index}`;
+  const aspectRatio =
+    block.width && block.height ? `${block.width} / ${block.height}` : '16 / 9';
+
+  const canProxyLoad = Boolean(
+    submissionId &&
+      block.driveFileId &&
+      (!block.viewUrl || !block.viewUrl.startsWith('data:')),
+  );
+
+  const cacheKey =
+    canProxyLoad && submissionId && block.driveFileId
+      ? `${submissionId}:${block.driveFileId}`
+      : null;
+
+  const [asset, setAsset] = useState<CachedChroniclesAsset | null>(() =>
+    cacheKey ? chroniclesAssetCache.get(cacheKey) ?? null : null,
+  );
+  const [loading, setLoading] = useState<boolean>(
+    () => Boolean(canProxyLoad && (!cacheKey || !chroniclesAssetCache.has(cacheKey))),
+  );
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
+
+  useEffect(() => {
+    if (!canProxyLoad || !submissionId || !block.driveFileId) {
+      setAsset(null);
+      setLoading(false);
+      setLoadFailed(false);
+      return;
+    }
+    const existing =
+      retryTick === 0 ? chroniclesAssetCache.get(`${submissionId}:${block.driveFileId}`) : undefined;
+    if (existing) {
+      setAsset(existing);
+      setLoading(false);
+      setLoadFailed(false);
+      return;
+    }
+    let active = true;
+    setLoading(true);
+    setLoadFailed(false);
+    loadChroniclesAsset(submissionId, block.driveFileId, retryTick > 0)
+      .then((loaded) => {
+        if (!active) return;
+        setAsset(loaded);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setLoading(false);
+        setLoadFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [canProxyLoad, submissionId, block.driveFileId, retryTick]);
+
+  const resolvedSrc = asset?.objectUrl ?? (canProxyLoad ? null : block.viewUrl);
+  const resolvedDownloadHref = asset?.objectUrl ?? block.viewUrl;
+  const canCopy = Boolean(asset?.blob || block.viewUrl || (submissionId && block.driveFileId));
+
+  return (
+    <div className="structured-image-card">
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '8px',
+          flexWrap: 'wrap',
+        }}
+      >
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            fontSize: '12px',
+            fontWeight: 600,
+            color: 'var(--text-muted)',
+          }}
+        >
+          <ImageIcon size={14} />
+          {block.filename}
+          {block.width && block.height ? ` (${block.width} × ${block.height})` : ''}
+        </span>
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+          {canCopy && (
+            <button
+              type="button"
+              className={`btn btn-sm ${isCopied ? 'btn-primary' : ''}`}
+              disabled={canProxyLoad && loading}
+              onClick={() => {
+                if (asset?.blob) {
+                  onCopyBlob(imgKey, asset.blob);
+                } else {
+                  onCopyUrl(imgKey, block.viewUrl, block.driveFileId);
+                }
+              }}
+            >
+              {isCopied ? <Check size={13} /> : <Copy size={13} />}
+              {isCopied ? 'Copied Image' : 'Copy Image'}
+            </button>
+          )}
+          {resolvedDownloadHref && (
+            <a
+              href={resolvedDownloadHref}
+              download={block.filename}
+              target={asset?.objectUrl ? undefined : '_blank'}
+              rel={asset?.objectUrl ? undefined : 'noopener noreferrer'}
+              className="btn btn-sm"
+            >
+              <Download size={13} />
+              Download
+            </a>
+          )}
+        </div>
+      </div>
+
+      <div className="structured-image-stage" style={{ aspectRatio }}>
+        {loading ? (
+          <div className="preview-frame-loading" role="status" aria-live="polite">
+            <div className="spinner" aria-hidden="true" style={{ width: '20px', height: '20px' }} />
+            <span>Loading image preview…</span>
+          </div>
+        ) : resolvedSrc ? (
+          <img
+            src={resolvedSrc}
+            alt={block.filename}
+            width={block.width ?? undefined}
+            height={block.height ?? undefined}
+            loading="lazy"
+          />
+        ) : loadFailed ? (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '8px',
+              padding: '16px',
+              textAlign: 'center',
+              fontSize: '12px',
+              color: 'var(--text-muted)',
+            }}
+          >
+            <span>Unable to load image preview directly.</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setRetryTick((t) => t + 1)}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              Retry Preview
+            </button>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 export interface StructuredSubmissionMeta {
   title: string;
@@ -302,22 +568,22 @@ export function StructuredCopyReader({
           to view the submission.
         </div>
       ) : (
-        <div className="structured-reader">
+        <div className="structured-doc-sheet">
           {normalizedBlocks.map((block) => {
             if (block.type === 'paragraph') {
               const key = `p-${block.index}`;
               const isCopied = copiedId === key;
               return (
-                <div key={key} className="structured-paragraph-card">
-                  <div className="structured-paragraph-text">{block.text}</div>
+                <div key={key} className="structured-doc-row">
+                  <div className="structured-doc-content">{block.text}</div>
                   <button
                     type="button"
-                    className={`btn btn-sm ${isCopied ? 'btn-primary' : ''}`}
-                    style={{ flexShrink: 0 }}
+                    className={`btn btn-sm btn-ghost-compact btn-icon-copy ${isCopied ? 'btn-primary is-copied' : ''}`}
+                    aria-label={isCopied ? 'Copied' : 'Copy'}
+                    title={isCopied ? 'Copied paragraph' : 'Copy paragraph'}
                     onClick={() => handleCopyParagraph(block.index, block.text)}
                   >
-                    {isCopied ? <Check size={13} /> : <Copy size={13} />}
-                    {isCopied ? 'Copied' : 'Copy'}
+                    {isCopied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                   </button>
                 </div>
               );
@@ -328,8 +594,8 @@ export function StructuredCopyReader({
               const isCopied = copiedId === key;
               const ListTag = block.listType === 'ordered' ? 'ol' : 'ul';
               return (
-                <div key={key} className="structured-paragraph-card">
-                  <div className="structured-paragraph-text">
+                <div key={key} className="structured-doc-row">
+                  <div className="structured-doc-content">
                     <ListTag className="structured-list">
                       {block.items.map((item, itemIdx) => (
                         <li
@@ -347,85 +613,27 @@ export function StructuredCopyReader({
                   </div>
                   <button
                     type="button"
-                    className={`btn btn-sm ${isCopied ? 'btn-primary' : ''}`}
-                    style={{ flexShrink: 0 }}
+                    className={`btn btn-sm btn-ghost-compact btn-icon-copy ${isCopied ? 'btn-primary is-copied' : ''}`}
+                    aria-label={isCopied ? 'Copied List' : 'Copy List'}
                     title="Copy formatted list for Canva"
                     onClick={() => handleCopyList(block)}
                   >
-                    {isCopied ? <Check size={13} /> : <Copy size={13} />}
-                    {isCopied ? 'Copied List' : 'Copy List'}
+                    {isCopied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                   </button>
                 </div>
               );
             }
 
             const imgKey = `img-${block.index}`;
-            const isImgCopied = copiedId === imgKey;
-            const aspectRatio =
-              block.width && block.height ? `${block.width} / ${block.height}` : '16 / 9';
-
             return (
-              <div key={imgKey} className="structured-image-card">
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '8px',
-                    flexWrap: 'wrap',
-                  }}
-                >
-                  <span
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      fontSize: '12px',
-                      fontWeight: 600,
-                      color: 'var(--text-muted)',
-                    }}
-                  >
-                    <ImageIcon size={14} />
-                    {block.filename}
-                    {block.width && block.height ? ` (${block.width} × ${block.height})` : ''}
-                  </span>
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    {block.viewUrl && (
-                      <>
-                        <button
-                          type="button"
-                          className={`btn btn-sm ${isImgCopied ? 'btn-primary' : ''}`}
-                          onClick={() => handleCopyImage(imgKey, block.viewUrl, block.driveFileId)}
-                        >
-                          {isImgCopied ? <Check size={13} /> : <Copy size={13} />}
-                          {isImgCopied ? 'Copied Image' : 'Copy Image'}
-                        </button>
-                        <a
-                          href={block.viewUrl}
-                          download={block.filename}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="btn btn-sm"
-                        >
-                          <Download size={13} />
-                          Download
-                        </a>
-                      </>
-                    )}
-                  </div>
-                </div>
-                {block.viewUrl && (
-                  <div className="structured-image-stage" style={{ aspectRatio }}>
-                    <img
-                      src={block.viewUrl}
-                      alt={block.filename}
-                      width={block.width ?? undefined}
-                      height={block.height ?? undefined}
-                      loading="lazy"
-                    />
-                  </div>
-                )}
-              </div>
+              <ExtractedDocImageCard
+                key={imgKey}
+                block={block}
+                submissionId={submissionId}
+                isCopied={copiedId === imgKey}
+                onCopyBlob={handleCopyRenderedPng}
+                onCopyUrl={handleCopyImage}
+              />
             );
           })}
         </div>

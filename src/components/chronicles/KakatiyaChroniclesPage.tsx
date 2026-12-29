@@ -22,6 +22,7 @@ import {
   RenderedPosterImage,
   renderPdfBytesToHighResImages,
 } from '../../utils/pdfToImages';
+import { isPlaceholderSubmissionTitle } from '../../utils/submissionTitle';
 import { DriveEmbedViewer } from '../screening/DriveEmbedViewer';
 import { StructuredCopyReader } from '../screening/StructuredCopyReader';
 import { ChroniclesMetadataBar } from './ChroniclesMetadataBar';
@@ -643,6 +644,14 @@ export function KakatiyaChroniclesPage() {
           </div>
         ) : (() => {
           const teamMeta = buildChroniclesTeamMeta(currentItem);
+          const showEntryTitle =
+            Boolean(activeEvent?.requires_abstract_title) &&
+            !isPlaceholderSubmissionTitle(
+              currentItem.title,
+              currentItem.participant_name,
+              currentItem.blind_code,
+            );
+          const displayEntryTitle = showEntryTitle ? currentItem.title.trim() : '';
           const clientExtractedIds = new Set(Object.keys(clientBlocksById));
           const serverBlocks = currentItem?.structured_content;
           const clientBlocks = currentItem ? clientBlocksById[currentItem.submission_id] : undefined;
@@ -680,11 +689,34 @@ export function KakatiyaChroniclesPage() {
                   }}
                 >
                   <div style={{ minWidth: 0, flex: '1 1 280px' }}>
-                    <h2 style={{ fontSize: '16px', fontWeight: 700, lineHeight: 1.25 }}>
-                      {currentItem.title}
-                    </h2>
+                    {showEntryTitle ? (
+                      <h2 style={{ fontSize: '16px', fontWeight: 700, lineHeight: 1.25 }}>
+                        {displayEntryTitle}
+                      </h2>
+                    ) : (
+                      <h2
+                        style={{
+                          fontSize: '16px',
+                          fontWeight: 700,
+                          lineHeight: 1.25,
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <span>{currentItem.participant_name}</span>
+                        <code style={{ fontSize: '12px', fontWeight: 600 }}>{currentItem.blind_code}</code>
+                      </h2>
+                    )}
                     <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '3px' }}>
-                      <strong>{currentItem.participant_name}</strong> ({currentItem.participant_email})
+                      {showEntryTitle ? (
+                        <>
+                          <strong>{currentItem.participant_name}</strong> ({currentItem.participant_email})
+                        </>
+                      ) : (
+                        <span>{currentItem.participant_email}</span>
+                      )}
                       {(currentItem.team_name || teamMeta.headerTeamSummary) && (
                         <>
                           {' '}
@@ -716,8 +748,13 @@ export function KakatiyaChroniclesPage() {
                           • <strong>Dept:</strong> {currentItem.department}
                         </>
                       ) : null}
-                      {' '}
-                      • <code>{currentItem.blind_code}</code> ({currentItem.submission_round})
+                      {showEntryTitle ? (
+                        <>
+                          {' '}
+                          • <code>{currentItem.blind_code}</code>
+                        </>
+                      ) : null}{' '}
+                      ({currentItem.submission_round})
                     </div>
                   </div>
 
@@ -758,7 +795,7 @@ export function KakatiyaChroniclesPage() {
                     </div>
 
                     <div
-                      className="plasma-subtabs"
+                      className="plasma-subtabs plasma-subtabs-discoverable"
                       role="group"
                       aria-label="Chronicles Workspace View"
                     >
@@ -815,7 +852,7 @@ export function KakatiyaChroniclesPage() {
                 {/* Shared Metadata Copy Strip + Always-Visible #181818 QR Code (visible in BOTH Copy-Paste View & Document Preview) */}
                 <ChroniclesMetadataBar
                   submissionMeta={{
-                    title: currentItem.title,
+                    title: displayEntryTitle,
                     authorsText: teamMeta.authorsText,
                     teamName: currentItem.team_name ?? null,
                     college: teamMeta.collegeText || currentItem.college,
@@ -836,7 +873,8 @@ export function KakatiyaChroniclesPage() {
                   <DriveEmbedViewer
                     previewUrl={currentItem.drive_preview_url}
                     fileId={currentItem.drive_file_id}
-                    title={currentItem.title}
+                    title={displayEntryTitle || currentItem.participant_name}
+                    hideToolbarExternalLink={true}
                     allowForceRefresh={isAdmin}
                     preferSelectableText={true}
                     structuredBlocks={effectiveBlocks}
@@ -861,7 +899,7 @@ export function KakatiyaChroniclesPage() {
                       clientExtractStatusById[currentItem.submission_id]?.message ?? null
                     }
                     submissionMeta={{
-                      title: currentItem.title,
+                      title: displayEntryTitle,
                       authorsText: teamMeta.authorsText,
                       teamName: currentItem.team_name ?? null,
                       college: teamMeta.collegeText || currentItem.college,

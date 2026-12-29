@@ -238,7 +238,11 @@ export function SelectablePdfViewer({
             : 'Scanned PDF (no embedded text layer detected)'}
         </span>
         {hasTextLayer && (
-          <div className="plasma-subtabs" role="group" aria-label="Document Text Display Mode">
+          <div
+            className="plasma-subtabs plasma-subtabs-discoverable"
+            role="group"
+            aria-label="Document Text Display Mode"
+          >
             <button
               type="button"
               className={`plasma-subtab ${!plainTextMode ? 'active' : ''}`}

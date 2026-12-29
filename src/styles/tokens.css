@@ -42,8 +42,8 @@
   --info-text: #145b66;
   --info-border: rgba(31, 126, 140, 0.28);
 
-  --page-pad-x: clamp(12px, 2.2vw, 22px);
-  --card-pad: clamp(14px, 2vw, 20px);
+  --page-pad-x: clamp(10px, 2.2vw, 22px);
+  --card-pad: clamp(12px, 2vw, 20px);
   --modal-pad: clamp(16px, 2.5vw, 22px);
 
   --shadow-card: 0 2px 10px rgba(19, 42, 54, 0.06);

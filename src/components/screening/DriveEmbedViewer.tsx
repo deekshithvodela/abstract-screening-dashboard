@@ -19,6 +19,7 @@ interface DriveEmbedViewerProps {
   title: string;
   isVideo?: boolean;
   hideExternalLink?: boolean;
+  hideToolbarExternalLink?: boolean;
   allowForceRefresh?: boolean;
   preferSelectableText?: boolean;
   structuredBlocks?: StructuredContentBlock[] | null;
@@ -44,6 +45,7 @@ export function DriveEmbedViewer({
   title,
   isVideo = false,
   hideExternalLink = false,
+  hideToolbarExternalLink = false,
   allowForceRefresh = false,
   preferSelectableText = false,
   structuredBlocks = null,
@@ -103,10 +105,11 @@ export function DriveEmbedViewer({
 
   const resolvedPreview =
     previewUrl ?? (fileId ? buildDrivePreviewUrl(fileId) : null);
+  const hideOpenButton = hideExternalLink || hideToolbarExternalLink;
   const resolvedOpen =
-    !hideExternalLink && fileId
+    !hideOpenButton && fileId
       ? buildDriveOpenUrl(fileId)
-      : !hideExternalLink
+      : !hideOpenButton
         ? resolvedPreview
         : null;
 
@@ -370,12 +373,16 @@ export function DriveEmbedViewer({
   }
 
   const useNativeViewer = nativeStatus === 'loading' || (nativeStatus === 'ready' && nativePayload !== null);
+  const isSelectableDoc =
+    Boolean(preferSelectableText) &&
+    nativeStatus === 'ready' &&
+    (nativePayload?.kind === 'selectable_pdf' || nativePayload?.kind === 'text');
   const isZoomed = zoom > 1.01;
 
   const viewerBox = (
     <div
       ref={boxRef}
-      className={`preview-frame-box ${fullscreen ? 'fullscreen' : ''} ${isVideo ? 'is-video' : ''}`}
+      className={`preview-frame-box ${fullscreen ? 'fullscreen' : ''} ${isVideo ? 'is-video' : ''} ${isSelectableDoc ? 'is-selectable-doc' : ''}`}
       data-testid="drive-embed-viewer"
     >
       <div className="preview-frame-toolbar">

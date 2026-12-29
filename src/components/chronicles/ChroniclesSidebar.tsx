@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Menu, Search, X } from 'lucide-react';
 import { useBodyScrollLock } from '../../hooks/useBodyScrollLock';
 import { ChroniclesSubmissionItem } from '../../types/domain';
+import { isPlaceholderSubmissionTitle } from '../../utils/submissionTitle';
 import { StatusBadge } from '../common/StatusBadge';
 
 interface ChroniclesSidebarProps {
@@ -134,12 +135,11 @@ export function ChroniclesSidebar({
         {filtered.map((item) => {
           const active = item.submission_id === selectedSubmissionId;
           const rawTitle = (item.title ?? '').trim();
-          const lowerTitle = rawTitle.toLowerCase();
-          const isPlaceholderTitle =
-            !rawTitle ||
-            lowerTitle.startsWith('sub-') ||
-            lowerTitle === `submission ${item.blind_code.toLowerCase()}` ||
-            lowerTitle === item.participant_name.trim().toLowerCase();
+          const isPlaceholderTitle = isPlaceholderSubmissionTitle(
+            rawTitle,
+            item.participant_name,
+            item.blind_code,
+          );
           const secondaryParts: string[] = [];
           if (item.team_name) secondaryParts.push(`Team ${item.team_name}`);
           if (item.college) secondaryParts.push(item.college);
