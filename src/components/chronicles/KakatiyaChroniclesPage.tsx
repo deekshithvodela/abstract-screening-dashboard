@@ -9,6 +9,7 @@ import {
   fetchChroniclesSubmissions,
   fetchScreeningFileMedia,
   triggerChroniclesExtraction,
+  warmScreeningPreviews,
 } from '../../services/evaluationService';
 import {
   ChroniclesDisplayMode,
@@ -22,6 +23,7 @@ import {
   RenderedPosterImage,
   renderPdfBytesToHighResImages,
 } from '../../utils/pdfToImages';
+import { loadScreeningMedia, prefetchScreeningMediaQueue } from '../../utils/screeningMediaCache';
 import { isPlaceholderSubmissionTitle } from '../../utils/submissionTitle';
 import { DriveEmbedViewer } from '../screening/DriveEmbedViewer';
 import { StructuredCopyReader } from '../screening/StructuredCopyReader';
@@ -207,6 +209,57 @@ export function KakatiyaChroniclesPage() {
     loadSubmissions();
   }, [loadSubmissions]);
 
+  const warmedEventsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const eventId = activeEvent?.id;
+    if (!eventId || warmedEventsRef.current.has(eventId)) return;
+    warmedEventsRef.current.add(eventId);
+    let cancelled = false;
+    void (async () => {
+      try {
+        for (let pass = 0; pass < 4; pass++) {
+          if (cancelled) break;
+          const res = await warmScreeningPreviews(eventId);
+          if (!res || !res.remainingCount || res.processedCount === 0) break;
+        }
+      } catch {
+        // Non-blocking background cache warmup
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeEvent?.id]);
+
+  // Preload current & adjacent Chronicles submissions with preferSelectableText so Document Preview
+  // opens instantaneously when switching from Copy-Paste View or stepping entries.
+  useEffect(() => {
+    if (loading || items.length === 0) return;
+    const order = [selectedIndex, selectedIndex + 1, selectedIndex - 1, selectedIndex + 2];
+    const seen = new Set<number>();
+    const targets: Array<{
+      submissionId: string;
+      slotKey?: string;
+      title?: string;
+      preferSelectableText?: boolean;
+    }> = [];
+    for (const idx of order) {
+      if (idx < 0 || idx >= items.length || seen.has(idx)) continue;
+      seen.add(idx);
+      const item = items[idx];
+      if (!item?.submission_id || !item.drive_file_id) continue;
+      targets.push({
+        submissionId: item.submission_id,
+        slotKey: 'primary',
+        title: item.title || item.participant_name || 'Submission',
+        preferSelectableText: true,
+      });
+    }
+    if (targets.length > 0) {
+      prefetchScreeningMediaQueue(targets);
+    }
+  }, [loading, items, selectedIndex]);
+
   const currentItem = items[selectedIndex] ?? null;
 
   const handleExtractOnDemand = useCallback(
@@ -283,7 +336,61 @@ export function KakatiyaChroniclesPage() {
 
     (async () => {
       try {
-        let media = await fetchScreeningFileMedia(subId, 'primary').catch(() => ({
+        const loadedMedia = await loadScreeningMedia(
+          subId,
+          'primary',
+          currentItem.title || currentItem.participant_name || 'Submission',
+          { preferSelectableText: true },
+        ).catch(() => null);
+        if (cancelled) return;
+
+        if (loadedMedia?.kind === 'selectable_pdf' && loadedMedia.pdfBytes.byteLength > 0) {
+          const parsed = await extractPdfTextBlocks(loadedMedia.pdfBytes);
+          if (cancelled) return;
+          completedClientIdsRef.current.add(subId);
+          if (parsed.blocks.length > 0) {
+            setClientBlocksById((prev) => ({ ...prev, [subId]: parsed.blocks }));
+            setClientExtractStatusById((prev) => {
+              const next = { ...prev };
+              delete next[subId];
+              return next;
+            });
+          } else {
+            setClientExtractStatusById((prev) => ({
+              ...prev,
+              [subId]: {
+                state: 'scanned',
+                message:
+                  'This PDF appears to be a scanned image without extractable text. View pages in Document Preview or switch event mode to High-Res Image.',
+              },
+            }));
+          }
+          return;
+        }
+
+        if (loadedMedia?.kind === 'text') {
+          const paras = loadedMedia.text
+            .split(/\n{2,}/)
+            .map((p) => p.replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+          completedClientIdsRef.current.add(subId);
+          if (paras.length > 0) {
+            setClientBlocksById((prev) => ({
+              ...prev,
+              [subId]: paras.map((text, idx) => ({ type: 'paragraph', index: idx, text })),
+            }));
+          }
+          setClientExtractStatusById((prev) => {
+            const next = { ...prev };
+            delete next[subId];
+            return next;
+          });
+          return;
+        }
+
+        let media = await fetchScreeningFileMedia(subId, 'primary', {
+          preferSelectableText: true,
+        }).catch(() => ({
           bytes: new Uint8Array(),
           contentType: '',
         }));
@@ -359,8 +466,8 @@ export function KakatiyaChroniclesPage() {
             state: 'error',
             message:
               err instanceof Error
-                ? `Unable to extract PDF text automatically (${err.message}). Try Document Preview or Open Original Preview.`
-                : 'Unable to extract PDF text automatically. Try Document Preview or Open Original Preview.',
+                ? `Unable to extract PDF text automatically (${err.message}). Try Document Preview or Open GDrive Preview.`
+                : 'Unable to extract PDF text automatically. Try Document Preview or Open GDrive Preview.',
           },
         }));
       }

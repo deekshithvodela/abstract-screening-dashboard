@@ -67,7 +67,7 @@ describe('FinalSubmissionWizard', () => {
 });
 
 describe('StructuredCopyReader (Kakatiya Chronicles)', () => {
-  it('renders paragraph copy buttons, isolated image cards, QR code with Copy QR Image, and Open Original Preview link', async () => {
+  it('renders paragraph copy buttons, isolated image cards, QR code with Copy QR Image, and Open GDrive Preview link', async () => {
     render(
       <StructuredCopyReader
         status="ready"
@@ -92,7 +92,7 @@ describe('StructuredCopyReader (Kakatiya Chronicles)', () => {
     expect(screen.getByText('First clean paragraph without breaks.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Copy Image/i })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Open Original Preview/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Open GDrive Preview/i })).toHaveAttribute(
       'href',
       'https://drive.google.com/file/d/1234567890ABCDEF/preview',
     );

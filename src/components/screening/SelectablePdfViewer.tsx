@@ -54,6 +54,7 @@ export function SelectablePdfViewer({
 
         const { pdfjs, pdfDoc } = loaded;
         const metaList: RenderedPageMeta[] = [];
+        const textContentByPage = new Map<number, Awaited<ReturnType<Awaited<ReturnType<typeof pdfDoc.getPage>>['getTextContent']>>>();
         let foundAnyText = false;
 
         for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
@@ -61,6 +62,7 @@ export function SelectablePdfViewer({
           try {
             const baseViewport = page.getViewport({ scale: 1 });
             const textContent = await page.getTextContent();
+            textContentByPage.set(pageNum, textContent);
             const preText = preExtractedPageTexts?.[pageNum - 1];
             const paragraphs = preText
               ? preText.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean)
@@ -145,7 +147,8 @@ export function SelectablePdfViewer({
               textDiv.style.setProperty('--scale-round-y', '1px');
               textDiv.style.setProperty('--total-scale-factor', String(cssScale));
               const layoutViewport = page.getViewport({ scale: cssScale });
-              const textContent = await page.getTextContent();
+              const textContent =
+                textContentByPage.get(pageNum) ?? (await page.getTextContent());
               const textLayer = new pdfjs.TextLayer({
                 textContentSource: textContent,
                 container: textDiv,

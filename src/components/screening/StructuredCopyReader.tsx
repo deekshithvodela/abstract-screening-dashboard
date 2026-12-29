@@ -477,7 +477,7 @@ export function StructuredCopyReader({
             No renderable PDF or image pages found for this submission. Use{' '}
             {originalPreviewHref ? (
               <a href={originalPreviewHref} target="_blank" rel="noopener noreferrer">
-                Open Original Preview ↗
+                Open GDrive Preview ↗
               </a>
             ) : (
               'the original submission file'
@@ -560,7 +560,7 @@ export function StructuredCopyReader({
           Structured paragraph extraction is unavailable for this file. Use{' '}
           {originalPreviewHref ? (
             <a href={originalPreviewHref} target="_blank" rel="noopener noreferrer">
-              Open Original Preview ↗
+              Open GDrive Preview ↗
             </a>
           ) : (
             'the original file'

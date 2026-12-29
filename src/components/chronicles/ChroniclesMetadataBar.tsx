@@ -219,7 +219,7 @@ export function ChroniclesMetadataBar({
                   className="btn btn-sm btn-ghost-compact"
                 >
                   <ExternalLink size={12} />
-                  <span>Open Original Preview</span>
+                  <span>Open GDrive Preview</span>
                 </a>
               )}
             </div>

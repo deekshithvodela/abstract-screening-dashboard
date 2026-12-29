@@ -350,7 +350,7 @@ Deno.serve(async (req) => {
       if (!eventId) {
         throw new HttpError('event_id is required', 400, 'INVALID_INPUT');
       }
-      if (!profile.is_platform_admin) {
+      if (!profile.is_platform_admin && !profile.is_chronicles_team) {
         const { data: roleRows } = await adminClient
           .from('event_roles')
           .select('id, role')
@@ -359,11 +359,11 @@ Deno.serve(async (req) => {
           .in('role', ['team_head', 'judge'])
           .eq('is_active', true);
         if (!roleRows || roleRows.length === 0) {
-          throw new HttpError('Forbidden: Admin, Team Head, or Judge role required', 403, 'FORBIDDEN');
+          throw new HttpError('Forbidden: Admin, Team Head, Judge, or Chronicles access required', 403, 'FORBIDDEN');
         }
       }
 
-      const batchLimit = 25;
+      const batchLimit = 12;
       const { data: pendingRows, error: pendErr } = await adminClient
         .from('submission_files')
         .select('id, submission_id, file_slot, file_slot_key, submission_version, object_path_or_file_id, original_filename, preview_cache_status, submissions!inner(event_id, status), storage_nodes!inner(node_key, bucket_or_folder_id, provider_type)')
@@ -393,19 +393,26 @@ Deno.serve(async (req) => {
       const batch = allPending.slice(0, batchLimit);
 
       let warmedCount = 0;
-      for (const row of batch) {
-        const res = await warmSubmissionFilePreviewCache({
-          adminClient,
-          submissionId: row.submission_id,
-          submissionFileId: row.id,
-          fileSlot: row.file_slot,
-          fileSlotKey: row.file_slot_key,
-          submissionVersion: row.submission_version,
-          driveFileId: row.object_path_or_file_id,
-          originalFilename: row.original_filename,
-          storageNode: row.storage_nodes,
-        });
-        if (res.status === 'ready') warmedCount += 1;
+      for (let i = 0; i < batch.length; i += 3) {
+        const chunk = batch.slice(i, i + 3);
+        const results = await Promise.all(
+          chunk.map((row) =>
+            warmSubmissionFilePreviewCache({
+              adminClient,
+              submissionId: row.submission_id,
+              submissionFileId: row.id,
+              fileSlot: row.file_slot,
+              fileSlotKey: row.file_slot_key,
+              submissionVersion: row.submission_version,
+              driveFileId: row.object_path_or_file_id,
+              originalFilename: row.original_filename,
+              storageNode: row.storage_nodes,
+            }).catch(() => ({ status: 'failed' as const })),
+          ),
+        );
+        for (const res of results) {
+          if (res.status === 'ready') warmedCount += 1;
+        }
       }
 
       return jsonResponse(
@@ -573,6 +580,25 @@ Deno.serve(async (req) => {
         }
       }
 
+      // Fast-path: serve ready preview cache directly from Supabase Storage without waiting on
+      // Google Drive OAuth or metadata checks unless an Admin explicitly requested Refresh.
+      if (!forceRefresh && rec.preview_cache_status === 'ready' && rec.preview_cache_path) {
+        const { data: cachedBlob, error: cacheDlErr } = await adminClient.storage
+          .from(PREVIEW_CACHE_BUCKET)
+          .download(rec.preview_cache_path);
+        if (!cacheDlErr && cachedBlob) {
+          const buf = new Uint8Array(await cachedBlob.arrayBuffer());
+          return new Response(buf, {
+            status: 200,
+            headers: {
+              ...getCorsHeaders(req),
+              'Content-Type': rec.preview_cache_mime || 'application/pdf',
+              'Cache-Control': 'private, no-cache, must-revalidate',
+            },
+          });
+        }
+      }
+
       const node = rec.storage_nodes;
       const keyUpper = node.node_key.toUpperCase();
       const refreshToken = Deno.env.get(`STORAGE_${keyUpper}_DRIVE_REFRESH_TOKEN`);
@@ -586,7 +612,7 @@ Deno.serve(async (req) => {
       const cacheStale =
         forceRefresh || isDriveCacheStale(rec.preview_drive_modified_at, liveMeta?.modifiedTime);
 
-      // Serve cached preview from Supabase Storage only when Google Drive modifiedTime still matches
+      // Re-check cached preview when Drive modifiedTime still matches (e.g. pending/stale flag recovery)
       if (!cacheStale && rec.preview_cache_path) {
         const { data: cachedBlob, error: cacheDlErr } = await adminClient.storage
           .from(PREVIEW_CACHE_BUCKET)

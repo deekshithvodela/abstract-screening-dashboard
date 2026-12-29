@@ -166,14 +166,22 @@ export async function loadScreeningMedia(
 }
 
 export function prefetchScreeningMediaQueue(
-  targets: Array<{ submissionId: string; slotKey?: string; title?: string }>,
+  targets: Array<{
+    submissionId: string;
+    slotKey?: string;
+    title?: string;
+    preferSelectableText?: boolean;
+  }>,
 ): void {
   void (async () => {
     for (const target of targets) {
       if (!target.submissionId) continue;
       const slot = target.slotKey ?? 'primary';
-      if (getCachedScreeningMedia(target.submissionId, slot)) continue;
-      await loadScreeningMedia(target.submissionId, slot, target.title ?? 'Submission');
+      const preferSelectableText = Boolean(target.preferSelectableText);
+      if (getCachedScreeningMedia(target.submissionId, slot, preferSelectableText)) continue;
+      await loadScreeningMedia(target.submissionId, slot, target.title ?? 'Submission', {
+        preferSelectableText,
+      });
     }
   })();
 }

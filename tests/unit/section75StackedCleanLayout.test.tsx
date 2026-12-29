@@ -165,7 +165,7 @@ describe('Section 75 — Stacked Clean Layout, Placeholder Title Hiding & Mobile
     fireEvent.click(screen.getByRole('button', { name: /Document Preview/i }));
     await screen.findByTestId('drive-embed-viewer');
     expect(screen.queryByRole('link', { name: /Open in Drive|Pop Out/i })).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Open Original Preview/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Open GDrive Preview/i })).toBeInTheDocument();
   });
 
   it('shows real custom abstract title when requires_abstract_title is true and hides it when false', async () => {
@@ -232,12 +232,19 @@ describe('Section 75 — Stacked Clean Layout, Placeholder Title Hiding & Mobile
     expect(screen.getByRole('button', { name: 'Copy List' })).toBeInTheDocument();
   });
 
-  it('includes stacked CSS architecture, discoverable outline, admin subnav scroll fix, and mobile selectable doc sizing', () => {
+  it('includes stacked CSS architecture, darker 1px divider tokens, discoverable outline, admin subnav scroll fix, and mobile selectable doc sizing', () => {
+    const tokens = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/styles/tokens.css'),
+      'utf-8',
+    );
     const css = fs.readFileSync(
       path.resolve(process.cwd(), 'src/styles/global.css'),
       'utf-8',
     );
 
+    expect(tokens).toContain('--border-divider: #c2cfd9;');
+    expect(tokens).toContain('--border-divider: #3d4b58;');
+    expect(css).toContain('border-bottom: 1px solid var(--border-divider);');
     expect(css).toContain('.chronicles-meta-sheet');
     expect(css).toContain('.chronicles-qr-strip');
     expect(css).toContain('.structured-doc-sheet');
