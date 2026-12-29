@@ -39,6 +39,7 @@ interface StructuredCopyReaderProps {
   imageLoading?: boolean;
   imageError?: string | null;
   hideExternalLinks?: boolean;
+  collapsibleQr?: boolean;
 }
 
 export function StructuredCopyReader({
@@ -53,10 +54,12 @@ export function StructuredCopyReader({
   imageLoading = false,
   imageError = null,
   hideExternalLinks = false,
+  collapsibleQr = false,
 }: StructuredCopyReaderProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [qrOpen, setQrOpen] = useState(false);
 
   const originalPreviewHref = hideExternalLinks
     ? null
@@ -77,7 +80,7 @@ export function StructuredCopyReader({
         mod.default.toDataURL(originalPreviewHref, {
           width: 320,
           margin: 2,
-          color: { dark: '#134252', light: '#ffffff' },
+          color: { dark: '#181818', light: '#ffffff' },
         }),
       )
       .then((url) => {
@@ -217,26 +220,26 @@ export function StructuredCopyReader({
   const isImageMode = displayMode === 'image';
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', minWidth: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', minWidth: 0 }}>
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: '10px',
+          gap: '8px',
           flexWrap: 'wrap',
-          padding: '8px 12px',
+          padding: '7px 10px',
           background: 'var(--surface-subtle)',
           borderRadius: '6px',
           border: '1px solid var(--border)',
         }}
       >
-        <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text)' }}>
+        <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>
           {isImageMode
-            ? 'High-Res Copy-Paste Image Mode (PDF / Poster pages rendered to lossless PNG + Preview QR)'
-            : 'Clean Copy-Paste Reader (Canva-ready paragraphs, native lists, images & preview QR)'}
+            ? `Poster Images (${renderedImages.length})`
+            : `Selectable Text (${normalizedBlocks.length} block${normalizedBlocks.length === 1 ? '' : 's'})`}
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
           {metaFields.length > 0 && (
             <button type="button" className="btn btn-sm" onClick={handleCopyAllMetadata}>
               {copiedId === 'meta-all' ? <Check size={13} /> : <Copy size={13} />}
@@ -245,13 +248,24 @@ export function StructuredCopyReader({
           )}
           {!isImageMode &&
             normalizedBlocks.some((b) => b.type === 'paragraph' || b.type === 'list') && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={handleCopyAllContent}
+              >
+                {copiedId === 'all' ? <Check size={13} /> : <Copy size={13} />}
+                {copiedId === 'all' ? 'All Copied!' : 'Copy All Content'}
+              </button>
+            )}
+          {collapsibleQr && originalPreviewHref && qrDataUrl && (
             <button
               type="button"
-              className="btn btn-sm btn-primary"
-              onClick={handleCopyAllContent}
+              className={`btn btn-sm ${qrOpen ? 'btn-primary' : ''}`}
+              aria-expanded={qrOpen}
+              onClick={() => setQrOpen((v) => !v)}
             >
-              {copiedId === 'all' ? <Check size={13} /> : <Copy size={13} />}
-              {copiedId === 'all' ? 'All Copied!' : 'Copy All Content'}
+              <QrCode size={13} aria-hidden="true" />
+              QR Code
             </button>
           )}
           {originalPreviewHref && (
@@ -268,9 +282,9 @@ export function StructuredCopyReader({
         </div>
       </div>
 
-      {/* Drive Preview QR Code Card */}
-      {originalPreviewHref && qrDataUrl && (
-        <div className="qr-preview-card">
+      {/* Collapsible Drive Preview QR Code Drawer (always visible if collapsibleQr is false) */}
+      {originalPreviewHref && qrDataUrl && (!collapsibleQr || qrOpen) && (
+        <div className="qr-preview-card" role="region" aria-label="Drive Preview QR Code">
           <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0, flex: '1 1 220px' }}>
             <img
               src={qrDataUrl}
@@ -341,8 +355,8 @@ export function StructuredCopyReader({
           aria-label="Submission metadata copy blocks"
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))',
-            gap: '8px',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
+            gap: '6px',
           }}
         >
           {metaFields.map((field) => {
@@ -351,12 +365,12 @@ export function StructuredCopyReader({
               <div
                 key={field.key}
                 className="structured-paragraph-card"
-                style={{ padding: '10px 12px', alignItems: 'center' }}
+                style={{ padding: '7px 10px', alignItems: 'center' }}
               >
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div
                     style={{
-                      fontSize: '11px',
+                      fontSize: '10px',
                       fontWeight: 700,
                       textTransform: 'uppercase',
                       letterSpacing: '0.03em',
@@ -367,7 +381,7 @@ export function StructuredCopyReader({
                   </div>
                   <div
                     style={{
-                      fontSize: '13px',
+                      fontSize: '12.5px',
                       fontWeight: 600,
                       color: 'var(--text)',
                       overflowWrap: 'anywhere',
@@ -379,11 +393,11 @@ export function StructuredCopyReader({
                 <button
                   type="button"
                   className={`btn btn-sm ${isCopied ? 'btn-primary' : ''}`}
-                  style={{ flexShrink: 0 }}
+                  style={{ flexShrink: 0, minHeight: '28px', padding: '2px 8px', fontSize: '11.5px' }}
                   aria-label={`Copy ${field.label}`}
                   onClick={() => handleCopyMetaField(field.key, field.value)}
                 >
-                  {isCopied ? <Check size={13} /> : <Copy size={13} />}
+                  {isCopied ? <Check size={12} /> : <Copy size={12} />}
                   {isCopied ? 'Copied' : 'Copy'}
                 </button>
               </div>

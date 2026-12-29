@@ -12,8 +12,10 @@ import {
 import {
   ChroniclesDisplayMode,
   ChroniclesSubmissionItem,
+  StructuredContentBlock,
   SubmissionRound,
 } from '../../types/domain';
+import { extractPdfTextBlocks } from '../../utils/pdfToSelectableDocument';
 import {
   imageBytesToHighResPng,
   RenderedPosterImage,
@@ -25,6 +27,72 @@ import { ChroniclesSidebar } from './ChroniclesSidebar';
 
 type ChroniclesWorkspaceView = 'copy_paste' | 'preview';
 
+function normalizeDedupKey(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function buildChroniclesTeamMeta(item: ChroniclesSubmissionItem | undefined) {
+  if (!item) {
+    return {
+      authorsText: '',
+      collegeText: '',
+      isIntercollegiate: false,
+      headerTeamSummary: null as string | null,
+    };
+  }
+
+  const members = item.team_members ?? [];
+  const authorMap = new Map<string, string>();
+  const pushAuthor = (name: string | null | undefined) => {
+    const clean = name?.trim();
+    if (!clean) return;
+    const key = normalizeDedupKey(clean);
+    if (!authorMap.has(key)) authorMap.set(key, clean);
+  };
+  pushAuthor(item.participant_name);
+  members.forEach((m) => pushAuthor(m.full_name));
+
+  const collegeMap = new Map<string, string>();
+  const pushCollege = (college: string | null | undefined) => {
+    const clean = college?.trim();
+    if (!clean) return;
+    const key = normalizeDedupKey(clean);
+    if (!collegeMap.has(key)) collegeMap.set(key, clean);
+  };
+  pushCollege(item.college);
+  members.forEach((m) => pushCollege(m.college));
+
+  const uniqueColleges = Array.from(collegeMap.values());
+  const isIntercollegiate = uniqueColleges.length > 1;
+  const collegeSep = uniqueColleges.some((c) => c.includes(',')) ? '; ' : ', ';
+
+  let headerTeamSummary: string | null = null;
+  if (item.team_name || members.length > 0) {
+    const memberLabels = members
+      .map((m) => {
+        const name = m.full_name?.trim();
+        if (!name) return null;
+        if (isIntercollegiate && m.college?.trim()) {
+          return `${name} — ${m.college.trim()}`;
+        }
+        return name;
+      })
+      .filter((v): v is string => Boolean(v));
+    if (memberLabels.length > 0) {
+      headerTeamSummary = isIntercollegiate
+        ? memberLabels.join('; ')
+        : memberLabels.join(', ');
+    }
+  }
+
+  return {
+    authorsText: Array.from(authorMap.values()).join(', ') || item.participant_name,
+    collegeText: uniqueColleges.join(collegeSep) || item.college || '',
+    isIntercollegiate,
+    headerTeamSummary,
+  };
+}
+
 export function KakatiyaChroniclesPage() {
   let auth: ReturnType<typeof useAuth> | null = null;
   try {
@@ -33,7 +101,7 @@ export function KakatiyaChroniclesPage() {
     auth = null;
   }
   const isAdmin = Boolean(auth?.profile?.is_platform_admin);
-  const { events, refreshEvents } = useEventContext();
+  const { events, selectedEventId, setSelectedEventId, refreshEvents } = useEventContext();
   const chroniclesEvents = events.filter((ev) => ev.expose_in_chronicles);
 
   const [activeEventId, setActiveEventId] = useState<string>('');
@@ -43,6 +111,7 @@ export function KakatiyaChroniclesPage() {
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [extracting, setExtracting] = useState(false);
+  const [clientBlocksById, setClientBlocksById] = useState<Record<string, StructuredContentBlock[]>>({});
   const [renderingImages, setRenderingImages] = useState(false);
   const [renderedImages, setRenderedImages] = useState<RenderedPosterImage[]>([]);
   const [imageError, setImageError] = useState<string | null>(null);
@@ -50,16 +119,23 @@ export function KakatiyaChroniclesPage() {
   const [updatingConfig, setUpdatingConfig] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const autoExtractedIdsRef = useRef<Set<string>>(new Set());
+  const triedClientExtractRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (chroniclesEvents.length === 0) {
       setActiveEventId('');
       return;
     }
+    if (selectedEventId && chroniclesEvents.some((e) => e.id === selectedEventId)) {
+      if (activeEventId !== selectedEventId) {
+        setActiveEventId(selectedEventId);
+      }
+      return;
+    }
     if (!chroniclesEvents.some((e) => e.id === activeEventId)) {
       setActiveEventId(chroniclesEvents[0].id);
     }
-  }, [chroniclesEvents, activeEventId]);
+  }, [chroniclesEvents, activeEventId, selectedEventId]);
 
   const activeEvent = chroniclesEvents.find((e) => e.id === activeEventId) ?? null;
   const activeRound: SubmissionRound =
@@ -149,6 +225,77 @@ export function KakatiyaChroniclesPage() {
     autoExtractedIdsRef.current.add(currentItem.submission_id);
     handleExtractOnDemand(false);
   }, [activeDisplayMode, currentItem, loading, extracting, handleExtractOnDemand]);
+
+  // Client-side selectable PDF / text extraction fallback for Copy-Paste View when server
+  // DOCX extraction does not produce blocks (e.g. .pdf, .ppt, .pptx, Google Slides, .txt)
+  useEffect(() => {
+    if (activeDisplayMode === 'image' || workspaceView !== 'copy_paste') return;
+    if (!currentItem || loading || extracting) return;
+    const hasServerBlocks =
+      Array.isArray(currentItem.structured_content) && currentItem.structured_content.length > 0;
+    if (hasServerBlocks) return;
+    if (clientBlocksById[currentItem.submission_id]) return;
+    if (triedClientExtractRef.current.has(currentItem.submission_id)) return;
+    if (currentItem.structured_status === 'pending' || currentItem.structured_status === 'processing') {
+      return;
+    }
+
+    let cancelled = false;
+    triedClientExtractRef.current.add(currentItem.submission_id);
+    const subId = currentItem.submission_id;
+
+    (async () => {
+      try {
+        const media = await fetchChroniclesRenderMedia(subId);
+        if (cancelled) return;
+        const ctype = (media.contentType || '').toLowerCase();
+        if (ctype.includes('pdf') && media.bytes.byteLength > 0) {
+          const parsed = await extractPdfTextBlocks(media.bytes);
+          if (!cancelled && parsed.blocks.length > 0) {
+            setClientBlocksById((prev) => ({ ...prev, [subId]: parsed.blocks }));
+          }
+        } else if (ctype.startsWith('text/') && media.bytes.byteLength > 0) {
+          const decoded = new TextDecoder('utf-8').decode(media.bytes);
+          const paras = decoded
+            .split(/\n{2,}/)
+            .map((p) => p.replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+          if (!cancelled && paras.length > 0) {
+            setClientBlocksById((prev) => ({
+              ...prev,
+              [subId]: paras.map((text, idx) => ({ type: 'paragraph', index: idx, text })),
+            }));
+          }
+        }
+      } catch {
+        // Leave fallback message cleanly if client extraction is unavailable
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDisplayMode, workspaceView, currentItem, loading, extracting, clientBlocksById]);
+
+  // Keyboard arrow stepping (Left/Right) when focus is not inside a form control
+  useEffect(() => {
+    if (items.length <= 1) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName ?? '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        setSelectedIndex((i) => Math.max(0, i - 1));
+      } else if (e.key === 'ArrowRight') {
+        setSelectedIndex((i) => Math.min(items.length - 1, i + 1));
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [items.length]);
 
   // High-Res Image Rendering effect when Display Mode is set to 'image'
   useEffect(() => {
@@ -259,20 +406,19 @@ export function KakatiyaChroniclesPage() {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
       <div className="card">
-        <div className="section-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <BookOpen size={20} color="var(--primary)" aria-hidden="true" />
-            <div>
-              <h1 style={{ fontSize: 'clamp(1.05rem, 0.95rem + 0.45vw, 1.25rem)' }}>
-                Kakatiya Chronicles — Shortlisted Editorial Workspace
-              </h1>
-              <p style={{ fontSize: '12px', color: 'var(--text-muted)', fontWeight: 400 }}>
-                Displays <strong>shortlisted participants only</strong> from events enabled by
-                Administrator, with Canva-ready paragraph/image copy &amp; preview QR codes.
-              </p>
-            </div>
+        <div className="section-header" style={{ marginBottom: '12px', paddingBottom: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <BookOpen size={18} color="var(--primary)" aria-hidden="true" />
+            <h1 style={{ fontSize: 'clamp(1rem, 0.92rem + 0.35vw, 1.15rem)' }}>
+              Kakatiya Chronicles
+            </h1>
+            {items.length > 0 && (
+              <span className="status-badge neutral" style={{ padding: '3px 9px' }}>
+                {items.length} Shortlisted
+              </span>
+            )}
           </div>
 
           {chroniclesEvents.length > 0 && (
@@ -285,15 +431,17 @@ export function KakatiyaChroniclesPage() {
                 maxWidth: '100%',
               }}
             >
-              <label htmlFor="chronicles-event-select" style={{ fontSize: '13px', fontWeight: 600 }}>
-                Source Event:
+              <label htmlFor="chronicles-event-select" className="sr-only">
+                Source Event
               </label>
               <select
                 id="chronicles-event-select"
+                aria-label="Source Event"
                 className="select chronicles-event-select"
                 value={activeEventId}
                 onChange={(e) => {
                   setActiveEventId(e.target.value);
+                  setSelectedEventId(e.target.value);
                 }}
               >
                 {chroniclesEvents.map((ev) => (
@@ -331,7 +479,7 @@ export function KakatiyaChroniclesPage() {
                   </div>
                 ) : (
                   <span className="status-badge info">
-                    Round: {activeRound === 'finals' ? 'Finals' : 'Prelims'}
+                    {activeRound === 'finals' ? 'Finals' : 'Prelims'}
                   </span>
                 ))}
 
@@ -391,186 +539,234 @@ export function KakatiyaChroniclesPage() {
             {activeRound} round). Shortlist participants in <strong>Rankings & Finalists</strong>{' '}
             first.
           </div>
-        ) : (
-          <div className="chronicles-layout">
-            <ChroniclesSidebar
-              items={items}
-              selectedSubmissionId={currentItem?.submission_id ?? null}
-              onSelectSubmission={(submissionId) => {
-                const idx = items.findIndex((i) => i.submission_id === submissionId);
-                if (idx >= 0) setSelectedIndex(idx);
-              }}
-            />
+        ) : (() => {
+          const teamMeta = buildChroniclesTeamMeta(currentItem);
+          const clientExtractedIds = new Set(Object.keys(clientBlocksById));
+          const serverBlocks = currentItem?.structured_content;
+          const clientBlocks = currentItem ? clientBlocksById[currentItem.submission_id] : undefined;
+          const effectiveBlocks =
+            Array.isArray(serverBlocks) && serverBlocks.length > 0
+              ? serverBlocks
+              : clientBlocks ?? null;
+          const effectiveStatus =
+            clientBlocks && clientBlocks.length > 0
+              ? 'ready'
+              : currentItem?.structured_status ?? 'pending';
 
-            <section style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'flex-start',
-                  gap: '12px',
-                  flexWrap: 'wrap',
-                  borderBottom: '1px solid var(--border)',
-                  paddingBottom: '10px',
+          return (
+            <div className="chronicles-layout">
+              <ChroniclesSidebar
+                items={items}
+                selectedSubmissionId={currentItem?.submission_id ?? null}
+                renderedOverrideIds={clientExtractedIds}
+                onSelectSubmission={(submissionId) => {
+                  const idx = items.findIndex((i) => i.submission_id === submissionId);
+                  if (idx >= 0) setSelectedIndex(idx);
                 }}
-              >
-                <div>
-                  <h2 style={{ fontSize: '17px', fontWeight: 700 }}>{currentItem.title}</h2>
-                  <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                    <strong>Shortlisted Delegate:</strong> {currentItem.participant_name} (
-                    {currentItem.participant_email})
-                    {currentItem.team_name && (
-                      <>
-                        {' '}
-                        • <strong>Team:</strong> {currentItem.team_name}
-                      </>
-                    )}
-                    {currentItem.college && (
-                      <>
-                        {' '}
-                        • <strong>College:</strong> {currentItem.college}
-                      </>
-                    )}
-                    {currentItem.department ? (
-                      <>
-                        {' '}
-                        • <strong>Dept:</strong> {currentItem.department}
-                      </>
-                    ) : null}
-                    {' '}
-                    • <strong>Ref:</strong> <code>{currentItem.blind_code}</code> (
-                    {currentItem.submission_round})
-                  </div>
-                </div>
+              />
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <div
-                    className="plasma-subtabs"
-                    role="group"
-                    aria-label="Chronicles Workspace View"
-                  >
-                    <button
-                      type="button"
-                      className={`plasma-subtab ${workspaceView === 'copy_paste' ? 'active' : ''}`}
-                      aria-pressed={workspaceView === 'copy_paste'}
-                      onClick={() => setWorkspaceView('copy_paste')}
-                    >
-                      <FileText size={13} aria-hidden="true" style={{ marginRight: '4px', verticalAlign: '-2px' }} />
-                      Copy-Paste View
-                    </button>
-                    <button
-                      type="button"
-                      className={`plasma-subtab ${workspaceView === 'preview' ? 'active' : ''}`}
-                      aria-pressed={workspaceView === 'preview'}
-                      onClick={() => setWorkspaceView('preview')}
-                    >
-                      <Eye size={13} aria-hidden="true" style={{ marginRight: '4px', verticalAlign: '-2px' }} />
-                      Document Preview
-                    </button>
+              <section style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '10px',
+                    flexWrap: 'wrap',
+                    borderBottom: '1px solid var(--border)',
+                    paddingBottom: '8px',
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: '1 1 280px' }}>
+                    <h2 style={{ fontSize: '16px', fontWeight: 700, lineHeight: 1.25 }}>
+                      {currentItem.title}
+                    </h2>
+                    <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '3px' }}>
+                      <strong>{currentItem.participant_name}</strong> ({currentItem.participant_email})
+                      {(currentItem.team_name || teamMeta.headerTeamSummary) && (
+                        <>
+                          {' '}
+                          • <strong>Team:</strong> {currentItem.team_name || 'Assigned Team'}
+                          {teamMeta.headerTeamSummary ? ` (${teamMeta.headerTeamSummary})` : ''}
+                        </>
+                      )}
+                      {teamMeta.isIntercollegiate && (
+                        <>
+                          {' '}
+                          <span
+                            className="status-badge neutral"
+                            style={{ fontSize: '10px', padding: '1px 6px', verticalAlign: 'middle' }}
+                          >
+                            Intercollegiate
+                          </span>
+                        </>
+                      )}
+                      {teamMeta.collegeText && (
+                        <>
+                          {' '}
+                          • <strong>College{teamMeta.isIntercollegiate ? 's' : ''}:</strong>{' '}
+                          {teamMeta.collegeText}
+                        </>
+                      )}
+                      {currentItem.department ? (
+                        <>
+                          {' '}
+                          • <strong>Dept:</strong> {currentItem.department}
+                        </>
+                      ) : null}
+                      {' '}
+                      • <code>{currentItem.blind_code}</code> ({currentItem.submission_round})
+                    </div>
                   </div>
 
-                  {workspaceView === 'copy_paste' &&
-                    (activeDisplayMode === 'image' ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <div
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                      aria-label="Entry navigation"
+                    >
                       <button
                         type="button"
                         className="btn btn-sm"
-                        disabled={renderingImages}
-                        onClick={() => setRenderNonce((n) => n + 1)}
+                        aria-label="Previous shortlisted entry"
+                        disabled={selectedIndex === 0}
+                        onClick={() => setSelectedIndex((i) => i - 1)}
                       >
-                        <RefreshCw size={14} aria-hidden="true" />
-                        {renderingImages ? 'Rendering Images...' : 'Re-render High-Res Images'}
+                        ←
                       </button>
-                    ) : (
+                      <span
+                        style={{
+                          fontSize: '12px',
+                          fontWeight: 600,
+                          color: 'var(--text-muted)',
+                          padding: '0 4px',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {selectedIndex + 1} / {items.length}
+                      </span>
                       <button
                         type="button"
-                        className={`btn btn-sm ${currentItem.structured_status !== 'ready' ? 'btn-primary' : ''}`}
-                        disabled={extracting}
-                        onClick={() => handleExtractOnDemand(true)}
+                        className="btn btn-sm"
+                        aria-label="Next shortlisted entry"
+                        disabled={selectedIndex >= items.length - 1}
+                        onClick={() => setSelectedIndex((i) => i + 1)}
                       >
-                        <Sparkles size={14} />
-                        {extracting
-                          ? 'Extracting...'
-                          : currentItem.structured_status === 'ready'
-                            ? 'Re-extract Paragraphs & Lists'
-                            : 'Extract Paragraphs & Lists'}
+                        →
                       </button>
-                    ))}
+                    </div>
+
+                    <div
+                      className="plasma-subtabs"
+                      role="group"
+                      aria-label="Chronicles Workspace View"
+                    >
+                      <button
+                        type="button"
+                        className={`plasma-subtab ${workspaceView === 'copy_paste' ? 'active' : ''}`}
+                        aria-pressed={workspaceView === 'copy_paste'}
+                        onClick={() => setWorkspaceView('copy_paste')}
+                      >
+                        <FileText size={13} aria-hidden="true" style={{ marginRight: '4px', verticalAlign: '-2px' }} />
+                        Copy-Paste View
+                      </button>
+                      <button
+                        type="button"
+                        className={`plasma-subtab ${workspaceView === 'preview' ? 'active' : ''}`}
+                        aria-pressed={workspaceView === 'preview'}
+                        onClick={() => setWorkspaceView('preview')}
+                      >
+                        <Eye size={13} aria-hidden="true" style={{ marginRight: '4px', verticalAlign: '-2px' }} />
+                        Document Preview
+                      </button>
+                    </div>
+
+                    {workspaceView === 'copy_paste' &&
+                      (activeDisplayMode === 'image' ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={renderingImages}
+                          onClick={() => setRenderNonce((n) => n + 1)}
+                        >
+                          <RefreshCw size={14} aria-hidden="true" />
+                          {renderingImages ? 'Rendering…' : 'Re-render Images'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={extracting}
+                          onClick={() => handleExtractOnDemand(true)}
+                        >
+                          <Sparkles size={14} aria-hidden="true" />
+                          {extracting
+                            ? 'Extracting…'
+                            : effectiveStatus === 'ready'
+                              ? 'Re-extract'
+                              : 'Extract Text'}
+                        </button>
+                      ))}
+                  </div>
                 </div>
-              </div>
 
-              {workspaceView === 'preview' ? (
-                <DriveEmbedViewer
-                  previewUrl={currentItem.drive_preview_url}
-                  fileId={currentItem.drive_file_id}
-                  title={currentItem.title}
-                  allowForceRefresh={isAdmin}
-                  screeningMediaContext={{
-                    submissionId: currentItem.submission_id,
-                    slotKey: 'primary',
-                  }}
-                />
-              ) : (
-                <StructuredCopyReader
-                  blocks={currentItem.structured_content}
-                  status={currentItem.structured_status}
-                  driveFileId={currentItem.drive_file_id}
-                  previewUrl={currentItem.drive_preview_url}
-                  submissionId={currentItem.submission_id}
-                  displayMode={activeDisplayMode}
-                  renderedImages={renderedImages}
-                  imageLoading={renderingImages}
-                  imageError={imageError}
-                  submissionMeta={{
-                    title: currentItem.title,
-                    authorsText:
-                      currentItem.team_members && currentItem.team_members.length > 0
-                        ? Array.from(
-                            new Set([
-                              currentItem.participant_name,
-                              ...currentItem.team_members.map((m) => m.full_name).filter(Boolean),
-                            ]),
-                          ).join(', ')
-                        : currentItem.participant_name,
-                    teamName: currentItem.team_name ?? null,
-                    college:
-                      currentItem.team_members && currentItem.team_members.length > 0
-                        ? Array.from(
-                            new Set(
-                              [
-                                currentItem.college,
-                                ...currentItem.team_members.map((m) => m.college ?? null),
-                              ].filter((c): c is string => Boolean(c && c.trim())),
-                            ),
-                          ).join(', ') || currentItem.college
-                        : currentItem.college,
-                    department: currentItem.department,
-                  }}
-                />
-              )}
+                {workspaceView === 'preview' ? (
+                  <DriveEmbedViewer
+                    previewUrl={currentItem.drive_preview_url}
+                    fileId={currentItem.drive_file_id}
+                    title={currentItem.title}
+                    allowForceRefresh={isAdmin}
+                    preferSelectableText={true}
+                    screeningMediaContext={{
+                      submissionId: currentItem.submission_id,
+                      slotKey: 'primary',
+                    }}
+                  />
+                ) : (
+                  <StructuredCopyReader
+                    blocks={effectiveBlocks}
+                    status={effectiveStatus}
+                    driveFileId={currentItem.drive_file_id}
+                    previewUrl={currentItem.drive_preview_url}
+                    submissionId={currentItem.submission_id}
+                    displayMode={activeDisplayMode}
+                    renderedImages={renderedImages}
+                    imageLoading={renderingImages}
+                    imageError={imageError}
+                    collapsibleQr={true}
+                    submissionMeta={{
+                      title: currentItem.title,
+                      authorsText: teamMeta.authorsText,
+                      teamName: currentItem.team_name ?? null,
+                      college: teamMeta.collegeText || currentItem.college,
+                      department: currentItem.department,
+                    }}
+                  />
+                )}
 
-              <div style={{ display: 'flex', gap: '10px' }}>
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ flex: 1 }}
-                  disabled={selectedIndex === 0}
-                  onClick={() => setSelectedIndex((i) => i - 1)}
-                >
-                  ← Previous
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ flex: 1 }}
-                  disabled={selectedIndex >= items.length - 1}
-                  onClick={() => setSelectedIndex((i) => i + 1)}
-                >
-                  Next →
-                </button>
-              </div>
-            </section>
-          </div>
-        )}
+                <div style={{ display: 'flex', gap: '10px' }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ flex: 1 }}
+                    disabled={selectedIndex === 0}
+                    onClick={() => setSelectedIndex((i) => i - 1)}
+                  >
+                    ← Previous
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ flex: 1 }}
+                    disabled={selectedIndex >= items.length - 1}
+                    onClick={() => setSelectedIndex((i) => i + 1)}
+                  >
+                    Next →
+                  </button>
+                </div>
+              </section>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

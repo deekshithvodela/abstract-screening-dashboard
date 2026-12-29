@@ -79,8 +79,8 @@ export function AdminDashboard() {
   ];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div className="card admin-tabs-bar" role="tablist" aria-label="Admin Management Sections">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      <div className="admin-tabs-bar" role="tablist" aria-label="Admin Management Sections">
         {tabs.map((t) => {
           const Icon = t.icon;
           const active = tab === t.id;
@@ -90,7 +90,7 @@ export function AdminDashboard() {
               type="button"
               role="tab"
               aria-selected={active}
-              className={`btn btn-sm ${active ? 'btn-primary' : ''}`}
+              className={`admin-subnav-tab ${active ? 'active' : ''}`}
               onClick={() => setTab(t.id)}
             >
               <Icon size={15} aria-hidden="true" />

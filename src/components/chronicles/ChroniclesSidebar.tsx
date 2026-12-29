@@ -9,6 +9,7 @@ interface ChroniclesSidebarProps {
   items: ChroniclesSubmissionItem[];
   selectedSubmissionId: string | null;
   onSelectSubmission: (submissionId: string) => void;
+  renderedOverrideIds?: Set<string>;
 }
 
 const COMPACT_SIDEBAR_BREAKPOINT = 1080;
@@ -17,6 +18,7 @@ export function ChroniclesSidebar({
   items,
   selectedSubmissionId,
   onSelectSubmission,
+  renderedOverrideIds,
 }: ChroniclesSidebarProps) {
   const [compactViewport, setCompactViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= COMPACT_SIDEBAR_BREAKPOINT : false,
@@ -143,8 +145,11 @@ export function ChroniclesSidebar({
           if (item.college) secondaryParts.push(item.college);
           else if (!isPlaceholderTitle) secondaryParts.push(rawTitle);
 
-          const isReady = item.structured_status === 'ready';
-          const hasDriveFile = Boolean(item.drive_file_id || item.drive_preview_url);
+          const isReady =
+            item.structured_status === 'ready' ||
+            Boolean(renderedOverrideIds?.has(item.submission_id));
+          const extMatch = (item.original_filename ?? '').trim().match(/\.([a-z0-9]{2,6})$/i);
+          const fileTag = extMatch ? extMatch[1].toUpperCase() : null;
 
           return (
             <button
@@ -228,10 +233,12 @@ export function ChroniclesSidebar({
                   marginTop: '1px',
                 }}
               >
-                <StatusBadge status={isReady ? 'completed' : 'pending'} />
-                <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                  {isReady ? 'Copy Ready' : hasDriveFile ? 'Drive File' : 'Pending'}
-                </span>
+                <StatusBadge status={isReady ? 'rendered' : 'unrendered'} />
+                {fileTag && (
+                  <span style={{ fontSize: '10.5px', fontWeight: 600, color: 'var(--text-muted)' }}>
+                    {fileTag}
+                  </span>
+                )}
               </div>
             </button>
           );

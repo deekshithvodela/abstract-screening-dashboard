@@ -6,7 +6,9 @@ import { GoogleDriveClient } from '../_shared/drive/GoogleDriveClient.ts';
 import { isSensitiveComplianceSlot, resolveServerExtraUploadSlots } from '../_shared/extraSlotConfig.ts';
 import {
   GOOGLE_WORKSPACE_DOC_MIMES,
+  IMAGE_MIME_BY_EXT,
   isDriveCacheStale,
+  OFFICE_MIME_BY_EXT,
   PREVIEW_CACHE_BUCKET,
   warmSubmissionFilePreviewCache,
 } from '../_shared/previewCache.ts';
@@ -19,20 +21,6 @@ import { StorageNodeRecord } from '../_shared/storage/StorageProvider.ts';
 const DRIVE_OBJECT_ID_REGEX = /^[a-zA-Z0-9_-]{5,128}$/;
 const MAX_BACKFILL_BATCH = 20;
 const CURRENT_EXTRACTION_VERSION = 2;
-
-const IMAGE_MIME_BY_EXT: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-};
-
-const OFFICE_MIME_BY_EXT: Record<string, string> = {
-  '.doc': 'application/msword',
-  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  '.ppt': 'application/vnd.ms-powerpoint',
-  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-};
 
 function getFileExtensionLower(name: string): string {
   const lower = name.toLowerCase().trim();
@@ -486,13 +474,18 @@ Deno.serve(async (req) => {
         preview_cache_mime?: string | null;
         preview_drive_modified_at?: string | null;
         submissions: SubmissionFileWithContext['submissions'] & {
+          participant_id: string;
           external_source?: string | null;
-          events: Record<string, unknown> & SubmissionFileWithContext['submissions']['events'];
+          events: Record<string, unknown> &
+            SubmissionFileWithContext['submissions']['events'] & {
+              expose_in_chronicles?: boolean;
+            };
         };
       };
 
       let hasTeamHead = Boolean(profile.is_platform_admin);
       let hasJudge = false;
+      let hasChroniclesAccess = false;
 
       if (!profile.is_platform_admin) {
         const { data: rolesData, error: rolesErr } = await adminClient
@@ -509,8 +502,22 @@ Deno.serve(async (req) => {
         const roles = new Set((rolesData ?? []).map((r: { role: string }) => r.role));
         hasTeamHead = roles.has('team_head');
         hasJudge = roles.has('judge');
-        if (!hasTeamHead && !hasJudge) {
-          throw new HttpError('Forbidden: Judge or Team Head access required', 403, 'FORBIDDEN');
+
+        if (!hasTeamHead && !hasJudge && profile.is_chronicles_team && rec.file_slot === 'primary') {
+          if (rec.submissions.events.expose_in_chronicles) {
+            const { data: finalistReg } = await adminClient
+              .from('event_registrations')
+              .select('is_finalist')
+              .eq('event_id', rec.submissions.event_id)
+              .eq('profile_id', rec.submissions.participant_id)
+              .eq('status', 'active')
+              .maybeSingle();
+            hasChroniclesAccess = Boolean(finalistReg?.is_finalist);
+          }
+        }
+
+        if (!hasTeamHead && !hasJudge && !hasChroniclesAccess) {
+          throw new HttpError('Forbidden: Judge, Team Head, or Chronicles access required', 403, 'FORBIDDEN');
         }
       }
 

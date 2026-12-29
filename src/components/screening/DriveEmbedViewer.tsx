@@ -10,6 +10,7 @@ import {
   loadScreeningMedia,
   pinScreeningMediaKey,
 } from '../../utils/screeningMediaCache';
+import { SelectablePdfViewer } from './SelectablePdfViewer';
 
 interface DriveEmbedViewerProps {
   previewUrl: string | null;
@@ -18,6 +19,7 @@ interface DriveEmbedViewerProps {
   isVideo?: boolean;
   hideExternalLink?: boolean;
   allowForceRefresh?: boolean;
+  preferSelectableText?: boolean;
   screeningMediaContext?: {
     submissionId: string;
     slotKey?: string;
@@ -41,6 +43,7 @@ export function DriveEmbedViewer({
   isVideo = false,
   hideExternalLink = false,
   allowForceRefresh = false,
+  preferSelectableText = false,
   screeningMediaContext = null,
 }: DriveEmbedViewerProps) {
   const mediaSubmissionId = screeningMediaContext?.submissionId ?? null;
@@ -48,7 +51,7 @@ export function DriveEmbedViewer({
 
   const initialCachedMedia =
     mediaSubmissionId && !isVideo && fileId
-      ? getCachedScreeningMedia(mediaSubmissionId, mediaSlotKey)
+      ? getCachedScreeningMedia(mediaSubmissionId, mediaSlotKey, preferSelectableText)
       : null;
 
   const [fullscreen, setFullscreen] = useState(false);
@@ -125,9 +128,9 @@ export function DriveEmbedViewer({
     const shouldForce = forceNextRefreshRef.current;
     forceNextRefreshRef.current = false;
 
-    const unpin = pinScreeningMediaKey(mediaSubmissionId, mediaSlotKey);
+    const unpin = pinScreeningMediaKey(mediaSubmissionId, mediaSlotKey, preferSelectableText);
     const cached = !shouldForce
-      ? getCachedScreeningMedia(mediaSubmissionId, mediaSlotKey)
+      ? getCachedScreeningMedia(mediaSubmissionId, mediaSlotKey, preferSelectableText)
       : null;
     if (cached) {
       setRefreshing(false);
@@ -144,6 +147,7 @@ export function DriveEmbedViewer({
 
     loadScreeningMedia(mediaSubmissionId, mediaSlotKey, title, {
       forceRefresh: shouldForce,
+      preferSelectableText,
     }).then((loaded) => {
       if (cancelled) return;
       setRefreshing(false);
@@ -160,7 +164,7 @@ export function DriveEmbedViewer({
       cancelled = true;
       unpin();
     };
-  }, [mediaSubmissionId, mediaSlotKey, isVideo, fileId, title, refreshNonce]);
+  }, [mediaSubmissionId, mediaSlotKey, isVideo, fileId, title, refreshNonce, preferSelectableText]);
 
   const handleForceRefresh = useCallback(() => {
     if (!mediaSubmissionId || refreshing) return;
@@ -437,6 +441,13 @@ export function DriveEmbedViewer({
                 minWidth: `${zoom * 100}%`,
               }}
             >
+              {nativePayload.kind === 'selectable_pdf' && (
+                <SelectablePdfViewer
+                  pdfBytes={nativePayload.pdfBytes}
+                  title={nativePayload.title || title}
+                />
+              )}
+
               {nativePayload.kind === 'pages' &&
                 nativePayload.pages.map((page) => (
                   <div

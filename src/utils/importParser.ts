@@ -1,4 +1,4 @@
-import { EventRecord } from '../types/domain';
+import { EventRecord, TeamMemberSummary } from '../types/domain';
 
 export interface ParsedDelegateRow {
   rowNumber: number;
@@ -13,7 +13,7 @@ export interface ParsedDelegateRow {
   teamId?: string;
   teamName?: string;
   teamRole?: string;
-  teamMembers?: Array<{ full_name: string; email: string }>;
+  teamMembers?: TeamMemberSummary[];
 }
 
 export interface InvalidDelegateRow {
@@ -83,6 +83,43 @@ function isHeaderRow(cells: string[]): boolean {
     joined.includes('email') &&
     joined.includes('event')
   );
+}
+
+function parseTeamMembersCell(rawMembers: string | undefined): TeamMemberSummary[] | undefined {
+  const trimmed = rawMembers?.trim();
+  if (!trimmed) return undefined;
+
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) {
+        const normalized: TeamMemberSummary[] = [];
+        for (const item of parsed) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as Record<string, unknown>;
+          const fullName = String(rec.full_name ?? rec.name ?? '').trim();
+          if (!fullName) continue;
+          normalized.push({
+            full_name: fullName,
+            email: String(rec.email ?? '').trim().toLowerCase(),
+            ...(rec.college ? { college: String(rec.college).trim() } : {}),
+            ...(rec.department ? { department: String(rec.department).trim() } : {}),
+            ...(rec.role ? { role: String(rec.role).trim() } : {}),
+          });
+        }
+        return normalized.length > 0 ? normalized : undefined;
+      }
+    } catch {
+      // Fall through to plain delimiter-separated names if JSON parsing fails.
+    }
+  }
+
+  const parts = trimmed
+    .split(/[,;]/)
+    .map((m) => m.trim())
+    .filter(Boolean)
+    .map((m) => ({ full_name: m, email: '' }));
+  return parts.length > 0 ? parts : undefined;
 }
 
 export function parseDelegatePasteInput(
@@ -233,23 +270,30 @@ export function parseDelegatePasteInput(
     const teamRole = colMap.teamRole >= 0 ? cells[colMap.teamRole]?.trim() || undefined : undefined;
     const rawMembers =
       colMap.teamMembers >= 0 ? cells[colMap.teamMembers]?.trim() || undefined : undefined;
-    const teamMembers = rawMembers
-      ? rawMembers
-          .split(/[,;]/)
-          .map((m) => m.trim())
-          .filter(Boolean)
-          .map((m) => ({ full_name: m, email: '' }))
-      : undefined;
+    const teamMembers = parseTeamMembersCell(rawMembers);
 
     const tracked = rowTracker.get(email) ?? [];
     tracked.push(rowNumber);
     rowTracker.set(email, tracked);
 
-    const existing = deduped.get(email);
+    // Key deduplication by email + team signature so a multi-event delegate with
+    // different teams across events retains each event's own team assignment.
+    const teamSig =
+      teamId || teamName || teamRole || (teamMembers && teamMembers.length > 0)
+        ? [
+            (teamId ?? '').toLowerCase(),
+            (teamName ?? '').toLowerCase(),
+            (teamRole ?? '').toLowerCase(),
+            JSON.stringify(teamMembers ?? []).toLowerCase(),
+          ].join('|')
+        : '';
+    const dedupeKey = `${email}::${teamSig}`;
+
+    const existing = deduped.get(dedupeKey);
     if (existing) {
       const mergedNames = Array.from(new Set([...existing.matchedEventNames, ...matchedNames]));
       const mergedIds = Array.from(new Set([...existing.matchedEventIds, ...matchedIds]));
-      deduped.set(email, {
+      deduped.set(dedupeKey, {
         ...existing,
         matchedEventIds: mergedIds,
         matchedEventNames: mergedNames,
@@ -263,7 +307,7 @@ export function parseDelegatePasteInput(
         teamMembers: existing.teamMembers ?? teamMembers,
       });
     } else {
-      deduped.set(email, {
+      deduped.set(dedupeKey, {
         rowNumber,
         fullName,
         email,
@@ -281,13 +325,17 @@ export function parseDelegatePasteInput(
     }
   }
 
+  const validRowsList = Array.from(deduped.values());
   const duplicates: DuplicateDelegateNotice[] = [];
   for (const [email, rows] of rowTracker.entries()) {
     if (rows.length > 1) {
+      const mergedEvents = Array.from(
+        new Set(validRowsList.filter((r) => r.email === email).flatMap((r) => r.matchedEventNames)),
+      );
       duplicates.push({
         email,
         rowNumbers: rows,
-        mergedEvents: deduped.get(email)?.matchedEventNames ?? [],
+        mergedEvents,
       });
     }
   }
@@ -295,7 +343,7 @@ export function parseDelegatePasteInput(
   return {
     format,
     headerDetected,
-    validRows: Array.from(deduped.values()),
+    validRows: validRowsList,
     invalidRows,
     unknownEventNames: Array.from(unknownEventsSet.values()),
     duplicates,

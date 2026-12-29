@@ -3,6 +3,7 @@ import type { RenderedPosterImage } from './pdfToImages';
 
 export type CachedNativeMedia =
   | { kind: 'pages'; pages: RenderedPosterImage[] }
+  | { kind: 'selectable_pdf'; pdfBytes: Uint8Array; title: string }
   | { kind: 'image'; objectUrl: string }
   | { kind: 'text'; text: string };
 
@@ -12,8 +13,12 @@ const mediaCache = new Map<string, CachedNativeMedia>();
 const inFlightLoads = new Map<string, Promise<CachedNativeMedia | null>>();
 const pinnedKeys = new Set<string>();
 
-function makeCacheKey(submissionId: string, slotKey = 'primary'): string {
-  return `${submissionId}:${slotKey || 'primary'}`;
+function makeCacheKey(
+  submissionId: string,
+  slotKey = 'primary',
+  preferSelectableText = false,
+): string {
+  return `${submissionId}:${slotKey || 'primary'}:${preferSelectableText ? 'selectable' : 'raster'}`;
 }
 
 function revokeEntryUrls(entry: CachedNativeMedia): void {
@@ -43,8 +48,12 @@ function evictOverflowIfNeeded(): void {
   }
 }
 
-export function pinScreeningMediaKey(submissionId: string, slotKey = 'primary'): () => void {
-  const key = makeCacheKey(submissionId, slotKey);
+export function pinScreeningMediaKey(
+  submissionId: string,
+  slotKey = 'primary',
+  preferSelectableText = false,
+): () => void {
+  const key = makeCacheKey(submissionId, slotKey, preferSelectableText);
   pinnedKeys.add(key);
   return () => {
     pinnedKeys.delete(key);
@@ -54,8 +63,9 @@ export function pinScreeningMediaKey(submissionId: string, slotKey = 'primary'):
 export function getCachedScreeningMedia(
   submissionId: string,
   slotKey = 'primary',
+  preferSelectableText = false,
 ): CachedNativeMedia | null {
-  const key = makeCacheKey(submissionId, slotKey);
+  const key = makeCacheKey(submissionId, slotKey, preferSelectableText);
   const existing = mediaCache.get(key);
   if (!existing) return null;
   // Refresh LRU order cleanly
@@ -68,12 +78,14 @@ export function invalidateScreeningMedia(
   submissionId: string,
   slotKey = 'primary',
 ): void {
-  const key = makeCacheKey(submissionId, slotKey);
-  inFlightLoads.delete(key);
-  const existing = mediaCache.get(key);
-  if (existing) {
-    mediaCache.delete(key);
-    revokeEntryUrls(existing);
+  for (const flag of [false, true]) {
+    const key = makeCacheKey(submissionId, slotKey, flag);
+    inFlightLoads.delete(key);
+    const existing = mediaCache.get(key);
+    if (existing) {
+      mediaCache.delete(key);
+      revokeEntryUrls(existing);
+    }
   }
 }
 
@@ -89,13 +101,14 @@ export async function loadScreeningMedia(
   submissionId: string,
   slotKey = 'primary',
   title = 'Submission',
-  options?: { forceRefresh?: boolean },
+  options?: { forceRefresh?: boolean; preferSelectableText?: boolean },
 ): Promise<CachedNativeMedia | null> {
-  const key = makeCacheKey(submissionId, slotKey);
+  const preferSelectableText = Boolean(options?.preferSelectableText);
+  const key = makeCacheKey(submissionId, slotKey, preferSelectableText);
   if (options?.forceRefresh) {
     invalidateScreeningMedia(submissionId, slotKey);
   } else {
-    const hit = getCachedScreeningMedia(submissionId, slotKey);
+    const hit = getCachedScreeningMedia(submissionId, slotKey, preferSelectableText);
     if (hit) return hit;
 
     const existingPromise = inFlightLoads.get(key);
@@ -106,6 +119,7 @@ export async function loadScreeningMedia(
     try {
       const res = await fetchScreeningFileMedia(submissionId, slotKey, {
         forceRefresh: options?.forceRefresh,
+        ...(preferSelectableText ? { preferSelectableText: true } : {}),
       });
       let decoded: CachedNativeMedia | null = null;
 
@@ -114,9 +128,13 @@ export async function loadScreeningMedia(
       } else {
         const ctype = (res.contentType || '').toLowerCase();
         if (ctype.includes('pdf')) {
-          const { renderPdfBytesToHighResImages } = await import('./pdfToImages');
-          const pages = await renderPdfBytesToHighResImages(res.bytes, title);
-          decoded = { kind: 'pages', pages };
+          if (preferSelectableText) {
+            decoded = { kind: 'selectable_pdf', pdfBytes: res.bytes, title };
+          } else {
+            const { renderPdfBytesToHighResImages } = await import('./pdfToImages');
+            const pages = await renderPdfBytesToHighResImages(res.bytes, title);
+            decoded = { kind: 'pages', pages };
+          }
         } else if (ctype.startsWith('image/')) {
           try {
             const { imageBytesToHighResPng } = await import('./pdfToImages');

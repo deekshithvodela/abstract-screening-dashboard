@@ -3220,7 +3220,13 @@ export const localSandbox = {
             team_name: row.teamName ?? null,
             team_role: row.teamRole ?? null,
             team_members: row.teamMembers
-              ? row.teamMembers.map((m) => ({ full_name: m.full_name, email: m.email }))
+              ? row.teamMembers.map((m) => ({
+                  full_name: m.full_name,
+                  email: m.email,
+                  college: m.college ?? null,
+                  department: m.department ?? null,
+                  role: m.role ?? null,
+                }))
               : row.teamName
                 ? [{ full_name: row.fullName, email: cleanEmail, role: row.teamRole ?? null }]
                 : null,
@@ -3231,6 +3237,15 @@ export const localSandbox = {
           if (row.teamId !== undefined) exists.team_id = row.teamId || null;
           if (row.teamName !== undefined) exists.team_name = row.teamName || null;
           if (row.teamRole !== undefined) exists.team_role = row.teamRole || null;
+          if (row.teamMembers !== undefined) {
+            exists.team_members = row.teamMembers.map((m) => ({
+              full_name: m.full_name,
+              email: m.email,
+              college: m.college ?? null,
+              department: m.department ?? null,
+              role: m.role ?? null,
+            }));
+          }
         }
         activated++;
       }
@@ -3780,6 +3795,46 @@ export const localSandbox = {
         objectUrl,
       },
     ];
+  },
+
+  async renderScreeningTextPreview(
+    submissionId: string,
+    slotKey = 'primary',
+  ): Promise<{ bytes: Uint8Array; contentType: string }> {
+    const sub = state.submissions.find((s) => s.id === submissionId);
+    if (!sub) throw new Error('Submission not found');
+
+    const lines: string[] = [sub.title];
+    if (slotKey !== 'primary') {
+      lines.push('', `${slotKey.toUpperCase()} — Institutional Clearance Document`);
+    } else if (Array.isArray(sub.structured_content) && sub.structured_content.length > 0) {
+      for (const block of sub.structured_content) {
+        if (block.type === 'paragraph') {
+          lines.push('', block.text);
+        } else if (block.type === 'list') {
+          lines.push(
+            '',
+            ...block.items.map((item, idx) =>
+              block.listType === 'ordered' ? `${idx + 1}. ${item.text}` : `• ${item.text}`,
+            ),
+          );
+        }
+      }
+    } else {
+      lines.push(
+        '',
+        '1. Introduction',
+        'Multisystem inflammatory and lymphoproliferative disorders often mimic malignancy at initial clinical presentation, leading to diagnostic delay unless histopathology and cytokine profiling are correlated early.',
+        '',
+        '2. Investigations & Management',
+        'Excisional lymph node biopsy demonstrated regressed germinal centers with hyaline vascular follicles and hyperplastic plasma cell sheets.',
+      );
+    }
+
+    return {
+      bytes: new TextEncoder().encode(lines.join('\n')),
+      contentType: 'text/plain; charset=utf-8',
+    };
   },
 
   async renderScreeningFilePreview(

@@ -240,13 +240,16 @@ export async function fetchChroniclesAssetBlob(
 export async function fetchScreeningFileMedia(
   submissionId: string,
   slotKey = 'primary',
-  options?: { forceRefresh?: boolean },
+  options?: { forceRefresh?: boolean; preferSelectableText?: boolean },
 ): Promise<{
   bytes: Uint8Array;
   contentType: string;
   sandboxImages?: RenderedPosterImage[];
 }> {
   if (isLocalSandboxActive()) {
+    if (options?.preferSelectableText) {
+      return await localSandbox.renderScreeningTextPreview(submissionId, slotKey);
+    }
     return {
       bytes: new Uint8Array(),
       contentType: 'image/png',

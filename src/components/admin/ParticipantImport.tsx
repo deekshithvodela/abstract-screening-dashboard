@@ -398,12 +398,28 @@ export function ParticipantImport({ onNavigateTab }: ParticipantImportProps) {
   };
 
   const handleExportParticipants = () => {
-    const headers = ['Delegate Name', 'Email', 'Event', 'Phone', 'College', 'Department', 'Finalist'];
+    const headers = [
+      'Delegate Name',
+      'Email',
+      'Event',
+      'Phone',
+      'College',
+      'Department',
+      'Finalist',
+      'Team ID',
+      'Team Name',
+      'Team Role',
+      'Team Members',
+    ];
     const rows = registrations
       .filter((r) => rosterEventFilter === 'all' || String(r.event_id ?? '') === rosterEventFilter)
       .map((r) => {
         const p = r.profiles as Record<string, unknown> | undefined;
         const ev = r.events as Record<string, unknown> | undefined;
+        const teamMembersJson =
+          Array.isArray(r.team_members) && r.team_members.length > 0
+            ? JSON.stringify(r.team_members)
+            : '';
         return [
           p?.full_name ?? '',
           p?.email ?? '',
@@ -412,6 +428,10 @@ export function ParticipantImport({ onNavigateTab }: ParticipantImportProps) {
           p?.college ?? '',
           p?.department ?? '',
           r.is_finalist ? 'Yes' : 'No',
+          typeof r.team_id === 'string' ? r.team_id : '',
+          typeof r.team_name === 'string' ? r.team_name : '',
+          typeof r.team_role === 'string' ? r.team_role : '',
+          teamMembersJson,
         ];
       });
     downloadCsv('delegate_registrations.csv', headers, rows);

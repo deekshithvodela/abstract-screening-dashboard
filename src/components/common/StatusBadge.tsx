@@ -8,7 +8,8 @@ export function StatusBadge({ status }: { status: string }) {
     normalized === 'final' ||
     normalized === 'evaluation_completed' ||
     normalized === 'active' ||
-    normalized === 'ready'
+    normalized === 'ready' ||
+    normalized === 'rendered'
   ) {
     tone = 'completed';
   } else if (

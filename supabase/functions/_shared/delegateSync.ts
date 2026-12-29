@@ -58,7 +58,21 @@ export async function syncDelegatesBatch(params: {
     eventByName.set(ev.name.trim().toLowerCase(), { id: ev.id, name: ev.name });
   }
 
-  const seenEmails = new Map<string, SyncDelegateRowInput>();
+  interface RegEntryInput {
+    email: string;
+    fullName: string;
+    eventId: string;
+    phone?: string;
+    college?: string;
+    department?: string;
+    teamId?: string;
+    teamName?: string;
+    teamRole?: string;
+    teamMembers?: SyncTeamMemberInput[];
+  }
+
+  const profileRowsByEmail = new Map<string, SyncDelegateRowInput>();
+  const regEntriesByPair = new Map<string, RegEntryInput>();
   const invalidRows: Array<{ rowNumber: number; email: string; reason: string }> = [];
 
   rows.forEach((raw, idx) => {
@@ -99,32 +113,56 @@ export async function syncDelegatesBatch(params: {
       return;
     }
 
-    if (seenEmails.has(normalizedEmail)) {
-      const prev = seenEmails.get(normalizedEmail)!;
-      seenEmails.set(normalizedEmail, {
-        ...prev,
-        eventNames: Array.from(new Set([...prev.eventNames, ...eventList])),
-        phone: prev.phone || raw.phone?.trim() || undefined,
-        college: prev.college || raw.college?.trim() || undefined,
-        department: prev.department || raw.department?.trim() || undefined,
-        teamId: prev.teamId || raw.teamId?.trim() || undefined,
-        teamName: prev.teamName || raw.teamName?.trim() || undefined,
-        teamRole: prev.teamRole || raw.teamRole?.trim() || undefined,
-        teamMembers: prev.teamMembers?.length ? prev.teamMembers : raw.teamMembers,
+    const prevProf = profileRowsByEmail.get(normalizedEmail);
+    if (prevProf) {
+      profileRowsByEmail.set(normalizedEmail, {
+        ...prevProf,
+        eventNames: Array.from(new Set([...prevProf.eventNames, ...eventList])),
+        phone: prevProf.phone || raw.phone?.trim() || undefined,
+        college: prevProf.college || raw.college?.trim() || undefined,
+        department: prevProf.department || raw.department?.trim() || undefined,
       });
     } else {
-      seenEmails.set(normalizedEmail, {
+      profileRowsByEmail.set(normalizedEmail, {
         fullName,
         email: normalizedEmail,
         eventNames: eventList,
         phone: raw.phone?.trim() || undefined,
         college: raw.college?.trim() || undefined,
         department: raw.department?.trim() || undefined,
-        teamId: raw.teamId?.trim() || undefined,
-        teamName: raw.teamName?.trim() || undefined,
-        teamRole: raw.teamRole?.trim() || undefined,
-        teamMembers: raw.teamMembers,
       });
+    }
+
+    for (const evName of eventList) {
+      const ev = eventByName.get(evName.toLowerCase());
+      if (!ev) continue;
+      const pairKey = `${normalizedEmail}::${ev.id}`;
+      const prevReg = regEntriesByPair.get(pairKey);
+      if (prevReg) {
+        regEntriesByPair.set(pairKey, {
+          ...prevReg,
+          phone: prevReg.phone || raw.phone?.trim() || undefined,
+          college: prevReg.college || raw.college?.trim() || undefined,
+          department: prevReg.department || raw.department?.trim() || undefined,
+          teamId: prevReg.teamId || raw.teamId?.trim() || undefined,
+          teamName: prevReg.teamName || raw.teamName?.trim() || undefined,
+          teamRole: prevReg.teamRole || raw.teamRole?.trim() || undefined,
+          teamMembers: prevReg.teamMembers?.length ? prevReg.teamMembers : raw.teamMembers,
+        });
+      } else {
+        regEntriesByPair.set(pairKey, {
+          email: normalizedEmail,
+          fullName,
+          eventId: ev.id,
+          phone: raw.phone?.trim() || undefined,
+          college: raw.college?.trim() || undefined,
+          department: raw.department?.trim() || undefined,
+          teamId: raw.teamId?.trim() || undefined,
+          teamName: raw.teamName?.trim() || undefined,
+          teamRole: raw.teamRole?.trim() || undefined,
+          teamMembers: raw.teamMembers,
+        });
+      }
     }
   });
 
@@ -134,7 +172,7 @@ export async function syncDelegatesBatch(params: {
   const touchedEventIds = new Set<string>(syncEventIds ?? []);
   const desiredPairs = new Set<string>();
 
-  const allRows = Array.from(seenEmails.values());
+  const allRows = Array.from(profileRowsByEmail.values());
   const existingByEmail = new Map<
     string,
     { id: string; phone: string | null; college: string | null; department: string | null }
@@ -186,42 +224,40 @@ export async function syncDelegatesBatch(params: {
   }
 
   // Pre-aggregate team rosters per (eventId, teamKey) so every co-registered member
-  // gets the complete normalized team_members array on their registration record.
+  // gets the complete normalized team_members array on their registration record
+  // without leaking team assignments across different events for the same delegate.
+  const allRegEntries = Array.from(regEntriesByPair.values());
   const teamRosterByEventAndKey = new Map<string, Map<string, SyncTeamMemberInput>>();
-  for (const row of allRows) {
-    const teamKey = (row.teamId || row.teamName || '').trim().toLowerCase();
+  for (const regRow of allRegEntries) {
+    const teamKey = (regRow.teamId || regRow.teamName || '').trim().toLowerCase();
     if (!teamKey) continue;
 
-    for (const evName of row.eventNames) {
-      const ev = eventByName.get(evName.trim().toLowerCase());
-      if (!ev) continue;
-      const bucketKey = `${ev.id}:${teamKey}`;
-      let memberMap = teamRosterByEventAndKey.get(bucketKey);
-      if (!memberMap) {
-        memberMap = new Map<string, SyncTeamMemberInput>();
-        teamRosterByEventAndKey.set(bucketKey, memberMap);
-      }
+    const bucketKey = `${regRow.eventId}:${teamKey}`;
+    let memberMap = teamRosterByEventAndKey.get(bucketKey);
+    if (!memberMap) {
+      memberMap = new Map<string, SyncTeamMemberInput>();
+      teamRosterByEventAndKey.set(bucketKey, memberMap);
+    }
 
-      if (!memberMap.has(row.email)) {
-        memberMap.set(row.email, {
-          full_name: row.fullName,
-          email: row.email,
-          college: row.college ?? null,
-          department: row.department ?? null,
-          role: row.teamRole ?? null,
-        });
-      }
-      for (const extraMember of row.teamMembers ?? []) {
-        const extraKey = (extraMember.email || extraMember.full_name || '').trim().toLowerCase();
-        if (!extraKey || memberMap.has(extraKey)) continue;
-        memberMap.set(extraKey, {
-          full_name: extraMember.full_name,
-          email: extraMember.email ?? '',
-          college: extraMember.college ?? null,
-          department: extraMember.department ?? null,
-          role: extraMember.role ?? null,
-        });
-      }
+    for (const extraMember of regRow.teamMembers ?? []) {
+      const extraKey = (extraMember.email || extraMember.full_name || '').trim().toLowerCase();
+      if (!extraKey || memberMap.has(extraKey)) continue;
+      memberMap.set(extraKey, {
+        full_name: extraMember.full_name,
+        email: extraMember.email ?? '',
+        college: extraMember.college ?? null,
+        department: extraMember.department ?? null,
+        role: extraMember.role ?? null,
+      });
+    }
+    if (!memberMap.has(regRow.email)) {
+      memberMap.set(regRow.email, {
+        full_name: regRow.fullName,
+        email: regRow.email,
+        college: regRow.college ?? null,
+        department: regRow.department ?? null,
+        role: regRow.teamRole ?? null,
+      });
     }
   }
 
@@ -236,34 +272,26 @@ export async function syncDelegatesBatch(params: {
     team_members?: SyncTeamMemberInput[] | null;
   }> = [];
 
-  for (const row of allRows) {
-    const profileId = profileIdByEmail.get(row.email);
+  for (const regRow of allRegEntries) {
+    const profileId = profileIdByEmail.get(regRow.email);
     if (!profileId) continue;
 
-    const uniqueEventIdsForRow = new Set<string>();
-    for (const evName of row.eventNames) {
-      const ev = eventByName.get(evName.trim().toLowerCase());
-      if (ev) uniqueEventIdsForRow.add(ev.id);
-    }
-
-    const teamKey = (row.teamId || row.teamName || '').trim().toLowerCase();
-    for (const evId of uniqueEventIdsForRow) {
-      touchedEventIds.add(evId);
-      desiredPairs.add(`${evId}:${profileId}`);
-      const bucketMembers = teamKey
-        ? Array.from(teamRosterByEventAndKey.get(`${evId}:${teamKey}`)?.values() ?? [])
-        : row.teamMembers ?? [];
-      registrationPayloads.push({
-        event_id: evId,
-        profile_id: profileId,
-        registration_source: 'import',
-        status: 'active',
-        ...(row.teamId !== undefined ? { team_id: row.teamId || null } : {}),
-        ...(row.teamName !== undefined ? { team_name: row.teamName || null } : {}),
-        ...(row.teamRole !== undefined ? { team_role: row.teamRole || null } : {}),
-        ...(bucketMembers.length > 0 ? { team_members: bucketMembers } : {}),
-      });
-    }
+    const teamKey = (regRow.teamId || regRow.teamName || '').trim().toLowerCase();
+    touchedEventIds.add(regRow.eventId);
+    desiredPairs.add(`${regRow.eventId}:${profileId}`);
+    const bucketMembers = teamKey
+      ? Array.from(teamRosterByEventAndKey.get(`${regRow.eventId}:${teamKey}`)?.values() ?? [])
+      : regRow.teamMembers ?? [];
+    registrationPayloads.push({
+      event_id: regRow.eventId,
+      profile_id: profileId,
+      registration_source: 'import',
+      status: 'active',
+      ...(regRow.teamId !== undefined ? { team_id: regRow.teamId || null } : {}),
+      ...(regRow.teamName !== undefined ? { team_name: regRow.teamName || null } : {}),
+      ...(regRow.teamRole !== undefined ? { team_role: regRow.teamRole || null } : {}),
+      ...(bucketMembers.length > 0 ? { team_members: bucketMembers } : {}),
+    });
   }
 
   for (let i = 0; i < registrationPayloads.length; i += CHUNK_SIZE) {
