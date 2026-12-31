@@ -53,6 +53,7 @@ export function RankingDashboard() {
   const [criteria, setCriteria] = useState<JudgingCriterion[]>([]);
   const [showJudgeStats, setShowJudgeStats] = useState(false);
   const [showBatchRange, setShowBatchRange] = useState(false);
+  const [includePartialJudges, setIncludePartialJudges] = useState(false);
   const [rowFilter, setRowFilter] = useState<RankingRowFilter>('all');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
@@ -85,7 +86,7 @@ export function RankingDashboard() {
     setError(null);
     try {
       const [data, stats, rv, queue] = await Promise.all([
-        fetchEventRankings(selectedEvent.id, selectedRound),
+        fetchEventRankings(selectedEvent.id, selectedRound, { includePartialJudges }),
         fetchRankingJudgeStats(selectedEvent.id, selectedRound),
         fetchActiveRubric(selectedEvent.id, selectedRound),
         fetchTeamHeadQueue(selectedEvent.id, selectedRound),
@@ -99,7 +100,11 @@ export function RankingDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [selectedEvent, selectedRound, canViewRankings]);
+  }, [selectedEvent, selectedRound, canViewRankings, includePartialJudges]);
+
+  useEffect(() => {
+    setIncludePartialJudges(false);
+  }, [selectedEvent?.id, selectedRound]);
 
   useEffect(() => {
     loadRankings();
@@ -150,6 +155,10 @@ export function RankingDashboard() {
   }, [rows, rowFilter, search]);
   const excludedJudges = useMemo(
     () => judgeStats.filter((j) => j.is_excluded),
+    [judgeStats],
+  );
+  const partialNonExcludedCount = useMemo(
+    () => judgeStats.filter((j) => !j.is_complete && !j.is_excluded && j.evaluated_count > 0).length,
     [judgeStats],
   );
   const hasIncompleteIncludedJudge = useMemo(
@@ -216,6 +225,7 @@ export function RankingDashboard() {
         rankFrom,
         rankTo,
         includeTies,
+        includePartialJudges,
       });
       setConfirmBatchMode(null);
       setPreviewActive(false);
@@ -325,6 +335,7 @@ export function RankingDashboard() {
       criteria,
       showDepartment,
       finalistsOnly: false,
+      includePartialJudges,
     });
     downloadCsv(`${selectedEvent.slug}_${selectedRound}_rankings.csv`, headers, csvRows);
   };
@@ -338,6 +349,7 @@ export function RankingDashboard() {
       criteria,
       showDepartment,
       finalistsOnly: true,
+      includePartialJudges,
     });
     downloadCsv(`${selectedEvent.slug}_${selectedRound}_finalists.csv`, headers, csvRows);
   };
@@ -461,6 +473,28 @@ export function RankingDashboard() {
           </div>
 
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', flex: '1 1 300px', justifyContent: 'flex-end' }}>
+            <label
+              className={`plasma-filter-pill ${includePartialJudges ? 'active' : ''}`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+              title="Additional option for Admin & Team Heads: allow partially screened non-excluded judges into ranking averages and range shortlisting"
+            >
+              <input
+                type="checkbox"
+                checked={includePartialJudges}
+                onChange={(e) => setIncludePartialJudges(e.target.checked)}
+                style={{ accentColor: 'currentColor', margin: 0 }}
+              />
+              <span>
+                Allow Partial Judges in Ranking
+                {partialNonExcludedCount > 0 ? ` (${partialNonExcludedCount})` : ''}
+              </span>
+            </label>
             {judgeStats.length > 0 && (
               <button
                 type="button"
@@ -516,6 +550,17 @@ export function RankingDashboard() {
               Rankings below currently <strong>exclude</strong>{' '}
               {excludedJudges.map((j) => `${j.judge_name} (${j.evaluated_count}/${j.total_submissions})`).join(', ')}.
               Their raw scores remain preserved in View Scores & Audit Logs.
+            </span>
+          </div>
+        )}
+
+        {includePartialJudges && (
+          <div className="alert info" role="status" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <span>
+              <strong>Partial Judges Included:</strong> Ranking scores
+              {isAdmin ? ', Rank Range Shortlist,' : ''} and CSV exports currently include
+              non-excluded partial judges alongside complete judges
+              {excludedJudges.length > 0 ? ' (admin-excluded judges remain omitted)' : ''}.
             </span>
           </div>
         )}
@@ -642,9 +687,23 @@ export function RankingDashboard() {
                         </td>
                         <td>
                           <span
-                            className={`status-badge ${st.is_excluded ? 'neutral' : 'completed'}`}
+                            className={`status-badge ${
+                              st.is_excluded
+                                ? 'neutral'
+                                : st.is_complete || (includePartialJudges && st.evaluated_count > 0)
+                                  ? 'completed'
+                                  : 'pending'
+                            }`}
                           >
-                            {st.is_excluded ? 'Excluded from Ranking' : 'Included in Ranking'}
+                            {st.is_excluded
+                              ? 'Excluded by Admin'
+                              : st.is_complete
+                                ? 'Included (Complete)'
+                                : st.evaluated_count === 0
+                                  ? 'No Scores Yet'
+                                  : includePartialJudges
+                                    ? 'Included (Partial)'
+                                    : 'Omitted (Partial)'}
                           </span>
                         </td>
                         {isAdmin && (
@@ -942,8 +1001,8 @@ export function RankingDashboard() {
         }
         description={
           confirmBatchMode === 'replace_with_range'
-            ? `This will clear existing finalist selections for ${selectedEvent.name} and shortlist ranks ${rankFrom} through ${rankTo} (${includeTies ? 'including tied entries at the cutoff' : 'strict count'}) in draft state until published.`
-            : `This will shortlist ranks ${rankFrom} through ${rankTo} (${includeTies ? 'including tied entries at the cutoff' : 'strict count'}) in draft state while keeping any previously shortlisted individual finalists.`
+            ? `This will clear existing finalist selections for ${selectedEvent.name} and shortlist ranks ${rankFrom} through ${rankTo} (${includeTies ? 'including tied entries at the cutoff' : 'strict count'}, ${includePartialJudges ? 'partial judges included' : 'complete judges only'}) in draft state until published.`
+            : `This will shortlist ranks ${rankFrom} through ${rankTo} (${includeTies ? 'including tied entries at the cutoff' : 'strict count'}, ${includePartialJudges ? 'partial judges included' : 'complete judges only'}) in draft state while keeping any previously shortlisted individual finalists.`
         }
         confirmLabel="Apply Shortlist"
         variant={confirmBatchMode === 'replace_with_range' ? 'warning' : 'primary'}

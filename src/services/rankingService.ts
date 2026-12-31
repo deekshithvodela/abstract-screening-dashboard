@@ -5,12 +5,17 @@ import { getSupabaseClient, invokeEdgeFunction } from './supabaseClient';
 export async function fetchEventRankings(
   eventId: string,
   round: SubmissionRound = 'prelims',
+  options?: { includePartialJudges?: boolean },
 ): Promise<RankingRow[]> {
-  if (isLocalSandboxActive()) return localSandbox.fetchEventRankings(eventId, round);
+  const includePartial = Boolean(options?.includePartialJudges);
+  if (isLocalSandboxActive()) {
+    return localSandbox.fetchEventRankings(eventId, round, includePartial);
+  }
   const supabase = getSupabaseClient();
   const { data, error } = await supabase.rpc('get_event_rankings', {
     p_event_id: eventId,
     p_round: round,
+    p_include_partial: includePartial,
   });
   if (error) throw new Error(error.message);
   return (data ?? []) as RankingRow[];
@@ -74,6 +79,7 @@ export async function updateFinalistsBatchRange(params: {
   rankFrom: number;
   rankTo: number;
   includeTies: boolean;
+  includePartialJudges?: boolean;
 }): Promise<{ selectedCount: number; selectedParticipantIds: string[] }> {
   if (isLocalSandboxActive()) return localSandbox.updateFinalistsBatchRange(params);
   return await invokeEdgeFunction('update-finalists', {
@@ -82,6 +88,7 @@ export async function updateFinalistsBatchRange(params: {
     rank_from: params.rankFrom,
     rank_to: params.rankTo,
     include_ties: params.includeTies,
+    include_partial_judges: Boolean(params.includePartialJudges),
   });
 }
 

@@ -68,7 +68,9 @@ export function getEffectiveCriterionNumeric(
 export function computeJudgeCompletionSummary(
   submissions: TeamHeadSubmissionItem[],
   judgeStats: RankingJudgeStat[] = [],
+  options?: { includePartial?: boolean },
 ): JudgeCompletionSummary {
+  const includePartial = Boolean(options?.includePartial);
   const evaluableSubs = submissions.filter((s) => isEvaluableSubmissionStatus(s.status));
   const totalEvaluable = evaluableSubs.length;
 
@@ -117,7 +119,7 @@ export function computeJudgeCompletionSummary(
         ? stat.is_complete
         : denominator > 0 && evaluatedCount >= denominator;
     const isExcluded = Boolean(stat?.is_excluded);
-    const isEligible = isComplete && !isExcluded;
+    const isEligible = !isExcluded && (isComplete || (includePartial && evaluatedCount > 0));
 
     const record: JudgeCompletionRecord = {
       judge_profile_id: jpId,

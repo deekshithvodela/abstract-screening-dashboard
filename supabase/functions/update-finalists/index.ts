@@ -15,6 +15,7 @@ interface UpdateFinalistsBody {
   include_ties?: boolean;
   participant_id?: string;
   is_finalist?: boolean;
+  include_partial_judges?: boolean;
   note?: string;
 }
 
@@ -234,6 +235,8 @@ Deno.serve(async (req) => {
       (excludedRows ?? []).map((row: { judge_profile_id: string }) => row.judge_profile_id),
     );
 
+    const includePartialJudges = Boolean(body.include_partial_judges);
+
     const { data: subs } = await adminClient
       .from('submissions')
       .select('id, participant_id, submitted_at, evaluations(judge_profile_id, total_weighted_score, is_active)')
@@ -241,11 +244,30 @@ Deno.serve(async (req) => {
       .eq('submission_round', 'prelims')
       .in('status', ['final', 'under_evaluation', 'evaluation_completed']);
 
+    const totalSubmissions = (subs ?? []).length;
+    const evaluatedSubsByJudge = new Map<string, Set<string>>();
+    for (const s of subs ?? []) {
+      for (const e of s.evaluations ?? []) {
+        if (!e.is_active || excludedJudgeIds.has(e.judge_profile_id)) continue;
+        const set = evaluatedSubsByJudge.get(e.judge_profile_id) ?? new Set<string>();
+        set.add(s.id as string);
+        evaluatedSubsByJudge.set(e.judge_profile_id, set);
+      }
+    }
+    const eligibleJudgeIds = new Set<string>();
+    if (totalSubmissions > 0) {
+      for (const [jpId, set] of evaluatedSubsByJudge.entries()) {
+        if (includePartialJudges || set.size >= totalSubmissions) {
+          eligibleJudgeIds.add(jpId);
+        }
+      }
+    }
+
     const scored = (subs ?? [])
       .map((s) => {
         const activeEvals = (s.evaluations ?? []).filter(
           (e: { judge_profile_id: string; is_active: boolean }) =>
-            e.is_active && !excludedJudgeIds.has(e.judge_profile_id),
+            e.is_active && eligibleJudgeIds.has(e.judge_profile_id),
         );
         const avg =
           activeEvals.length > 0
@@ -324,7 +346,7 @@ Deno.serve(async (req) => {
           finalist_selected_at: nowIso,
           finalist_selected_by: profile.id,
           finalist_selection_method: 'group_range',
-          finalist_note: `Shortlisted ranks ${rankFrom}-${rankTo} (${includeTies ? 'including ties' : 'strict count'})`,
+          finalist_note: `Shortlisted ranks ${rankFrom}-${rankTo} (${includeTies ? 'including ties' : 'strict count'}, ${includePartialJudges ? 'partial judges included' : 'complete judges only'})`,
         })
         .eq('event_id', eventId)
         .in('profile_id', selectedParticipantIds);
@@ -341,6 +363,7 @@ Deno.serve(async (req) => {
         rank_from: rankFrom,
         rank_to: rankTo,
         include_ties: includeTies,
+        include_partial_judges: includePartialJudges,
         selected_count: selectedParticipantIds.length,
       },
     });

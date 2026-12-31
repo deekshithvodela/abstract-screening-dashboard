@@ -21,6 +21,7 @@ export function buildRankingExportTable(params: {
   criteria: JudgingCriterion[];
   showDepartment: boolean;
   finalistsOnly?: boolean;
+  includePartialJudges?: boolean;
 }): RankingExportResult {
   const {
     rows,
@@ -29,10 +30,13 @@ export function buildRankingExportTable(params: {
     criteria,
     showDepartment,
     finalistsOnly = false,
+    includePartialJudges = false,
   } = params;
 
   const targetRows = finalistsOnly ? rows.filter((r) => r.is_finalist) : rows;
-  const judgeCompletion = computeJudgeCompletionSummary(teamHeadItems, judgeStats);
+  const judgeCompletion = computeJudgeCompletionSummary(teamHeadItems, judgeStats, {
+    includePartial: includePartialJudges,
+  });
   const eligibleJudgeIds = judgeCompletion.eligibleJudgeIds;
 
   // Build map of submissionId -> TeamHeadSubmissionItem

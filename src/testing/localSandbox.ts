@@ -2706,7 +2706,11 @@ export const localSandbox = {
     return added;
   },
 
-  fetchEventRankings(eventId: string, round: SubmissionRound): RankingRow[] {
+  fetchEventRankings(
+    eventId: string,
+    round: SubmissionRound,
+    includePartialJudges = false,
+  ): RankingRow[] {
     requireSandboxEventRole(eventId, 'team_head');
     const excludedIds = new Set(
       state.rankingExclusions
@@ -2720,7 +2724,7 @@ export const localSandbox = {
         ['final', 'under_evaluation', 'evaluation_completed'].includes(s.status),
     );
     const subIds = new Set(subs.map((s) => s.id));
-    const completeJudgeIds = new Set<string>();
+    const eligibleJudgeIds = new Set<string>();
     if (subs.length > 0) {
       const evaluatedSubsByJudge = new Map<string, Set<string>>();
       for (const e of state.evaluations) {
@@ -2732,8 +2736,8 @@ export const localSandbox = {
         evaluatedSubsByJudge.set(e.judge_profile_id, set);
       }
       for (const [jpId, evaluatedSet] of evaluatedSubsByJudge.entries()) {
-        if (evaluatedSet.size >= subs.length) {
-          completeJudgeIds.add(jpId);
+        if (includePartialJudges || evaluatedSet.size >= subs.length) {
+          eligibleJudgeIds.add(jpId);
         }
       }
     }
@@ -2747,7 +2751,7 @@ export const localSandbox = {
         (e) =>
           e.submission_id === s.id &&
           e.is_active &&
-          completeJudgeIds.has(e.judge_profile_id),
+          eligibleJudgeIds.has(e.judge_profile_id),
       );
       const scores = evals.map((e) => e.total_weighted_score);
       const avg =
@@ -3031,9 +3035,14 @@ export const localSandbox = {
     rankFrom: number;
     rankTo: number;
     includeTies: boolean;
+    includePartialJudges?: boolean;
   }) {
     requireSandboxAdmin();
-    const rankings = this.fetchEventRankings(params.eventId, 'prelims');
+    const rankings = this.fetchEventRankings(
+      params.eventId,
+      'prelims',
+      Boolean(params.includePartialJudges),
+    );
     const matchedIds = rankings
       .filter((r, idx) => {
         if (r.avg_weighted_score === null) return false;
