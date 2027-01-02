@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Award,
   Check,
   Copy,
   ExternalLink,
@@ -23,6 +24,7 @@ import {
   fetchStorageOverview,
   refreshStorageUsage,
   registerStorageNode,
+  syncAllFinalistDriveFolders,
   syncDriveFolderPermissions,
   updateStorageNode,
   updateStorageNodePriority,
@@ -247,6 +249,37 @@ export function StorageManagement() {
               }}
             >
               <FolderKey size={14} /> Sync Folder Access
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy}
+              title="Create or update finalist-<EventName> shared Drive folders across all events with shortlisted finalists"
+              onClick={async () => {
+                setBusy(true);
+                setMsg(null);
+                try {
+                  const res = await syncAllFinalistDriveFolders();
+                  const warnSuffix =
+                    res.warnings.length > 0 ? ` Warnings: ${res.warnings.join(' | ')}` : '';
+                  setMsg({
+                    text:
+                      res.foldersSynced > 0
+                        ? `Synced ${res.foldersSynced} Finalists Drive folder(s) (${res.totalFilesCount} total file(s); ${res.totalCopiedCount} copied, ${res.totalSkippedCount} already present, ${res.totalRemovedCount} removed). Anyone with link can view.${warnSuffix}`
+                        : `No events with shortlisted finalist files found to sync.${warnSuffix}`,
+                    type: res.warnings.length > 0 ? 'error' : 'success',
+                  });
+                } catch (err) {
+                  setMsg({
+                    text: err instanceof Error ? err.message : 'Batch finalists folder sync failed',
+                    type: 'error',
+                  });
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <Award size={14} /> Sync All Finalists Folders
             </button>
             <button
               type="button"

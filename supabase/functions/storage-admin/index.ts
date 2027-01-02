@@ -8,6 +8,7 @@ import { HttpError, requireAuthorisedProfile } from '../_shared/auth.ts';
 import { generateUniqueEventBlindCode } from '../_shared/blindCode.ts';
 import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
 import { syncDriveFolderPermissions } from '../_shared/drive/DriveFolderPermissions.ts';
+import { syncFinalistDriveFolder } from '../_shared/drive/FinalistFolderSync.ts';
 import {
   humanizeExtraSlotHeading,
   mergeKritiExtraSlotsIntoEventConfig,
@@ -428,6 +429,118 @@ Deno.serve(async (req) => {
           nodeId: body.node_id,
         });
         return jsonResponse(summary, 200, req);
+      }
+
+      case 'sync_all_finalist_folders': {
+        const [regsRes, subsRes, trackedRes, eventsRes] = await Promise.all([
+          adminClient
+            .from('event_registrations')
+            .select('event_id, profile_id')
+            .eq('status', 'active')
+            .eq('is_finalist', true),
+          adminClient
+            .from('submissions')
+            .select('event_id, participant_id, submission_round, status')
+            .in('status', ['final', 'under_evaluation', 'evaluation_completed']),
+          adminClient.from('finalist_drive_folders').select('event_id, submission_round'),
+          adminClient.from('events').select('id, name, slug'),
+        ]);
+
+        if (regsRes.error) throw new Error(regsRes.error.message);
+        if (subsRes.error) throw new Error(subsRes.error.message);
+
+        const finalistKeys = new Set<string>(
+          ((regsRes.data ?? []) as Array<{ event_id: string; profile_id: string }>).map(
+            (r) => `${r.event_id}:${r.profile_id}`,
+          ),
+        );
+        const targetPairs = new Map<string, { eventId: string; round: 'prelims' | 'finals' }>();
+
+        for (const s of (subsRes.data ?? []) as Array<{
+          event_id: string;
+          participant_id: string;
+          submission_round: string;
+        }>) {
+          if (!finalistKeys.has(`${s.event_id}:${s.participant_id}`)) continue;
+          const round = s.submission_round === 'finals' ? 'finals' : 'prelims';
+          targetPairs.set(`${s.event_id}:${round}`, { eventId: String(s.event_id), round });
+        }
+
+        for (const tf of (trackedRes.data ?? []) as Array<{
+          event_id: string;
+          submission_round: string;
+        }>) {
+          const round = tf.submission_round === 'finals' ? 'finals' : 'prelims';
+          targetPairs.set(`${tf.event_id}:${round}`, { eventId: String(tf.event_id), round });
+        }
+
+        const eventNameById = new Map<string, string>(
+          ((eventsRes.data ?? []) as Array<{ id: string; name: string; slug: string }>).map(
+            (ev) => [String(ev.id), ev.name || ev.slug],
+          ),
+        );
+
+        const warnings: string[] = [];
+        const folders: Array<{
+          eventId: string;
+          eventName: string;
+          round: 'prelims' | 'finals';
+          folderId: string;
+          folderName: string;
+          folderUrl: string;
+          copiedCount: number;
+          skippedExistingCount: number;
+          removedCount: number;
+          totalShortlistedFiles: number;
+        }> = [];
+        let totalCopiedCount = 0;
+        let totalSkippedCount = 0;
+        let totalRemovedCount = 0;
+        let totalFilesCount = 0;
+
+        for (const target of targetPairs.values()) {
+          try {
+            const res = await syncFinalistDriveFolder(adminClient, {
+              eventId: target.eventId,
+              round: target.round,
+              actorProfileId: profile.id,
+            });
+            totalCopiedCount += res.copiedCount;
+            totalSkippedCount += res.skippedExistingCount;
+            totalRemovedCount += res.removedCount;
+            totalFilesCount += res.totalShortlistedFiles;
+            folders.push({
+              eventId: target.eventId,
+              eventName: eventNameById.get(target.eventId) ?? target.eventId,
+              round: target.round,
+              folderId: res.folderId,
+              folderName: res.folderName,
+              folderUrl: res.folderUrl,
+              copiedCount: res.copiedCount,
+              skippedExistingCount: res.skippedExistingCount,
+              removedCount: res.removedCount,
+              totalShortlistedFiles: res.totalShortlistedFiles,
+            });
+          } catch (err) {
+            const label = eventNameById.get(target.eventId) ?? target.eventId;
+            warnings.push(`${label} (${target.round}): ${err instanceof Error ? err.message : 'Sync failed'}`);
+          }
+        }
+
+        return jsonResponse(
+          {
+            success: warnings.length === 0,
+            foldersSynced: folders.length,
+            totalCopiedCount,
+            totalSkippedCount,
+            totalRemovedCount,
+            totalFilesCount,
+            warnings,
+            folders,
+          },
+          200,
+          req,
+        );
       }
 
       case 'delete_node': {

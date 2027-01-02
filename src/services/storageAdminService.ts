@@ -8,6 +8,7 @@ import {
   KritiReconcileResponse,
   RecoverStuckSubmissionsResponse,
   StorageOverviewResponse,
+  SyncAllFinalistFoldersResponse,
 } from '../types/api';
 import { invokeEdgeFunction } from './supabaseClient';
 
@@ -133,6 +134,15 @@ export async function syncDriveFolderPermissions(
   return await invokeEdgeFunction<DriveFolderPermissionSyncResponse>('storage-admin', {
     action: 'sync_folder_permissions',
     node_id: nodeId,
+  });
+}
+
+export async function syncAllFinalistDriveFolders(): Promise<SyncAllFinalistFoldersResponse> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.syncAllFinalistDriveFolders();
+  }
+  return await invokeEdgeFunction<SyncAllFinalistFoldersResponse>('storage-admin', {
+    action: 'sync_all_finalist_folders',
   });
 }
 

@@ -3585,6 +3585,85 @@ export const localSandbox = {
     };
   },
 
+  syncAllFinalistDriveFolders() {
+    requireSandboxAdmin();
+    const finalistKeys = new Set(
+      state.registrations
+        .filter((r) => r.status === 'active' && r.is_finalist)
+        .map((r) => `${r.event_id}:${r.profile_id}`),
+    );
+    const targetPairs = new Map<string, { eventId: string; round: SubmissionRound }>();
+    for (const s of state.submissions) {
+      if (
+        ['final', 'under_evaluation', 'evaluation_completed'].includes(s.status) &&
+        finalistKeys.has(`${s.event_id}:${s.participant_id}`)
+      ) {
+        targetPairs.set(`${s.event_id}:${s.submission_round}`, {
+          eventId: s.event_id,
+          round: s.submission_round,
+        });
+      }
+    }
+    for (const key of Object.keys(state.finalistDriveFolders)) {
+      const [eventId, roundRaw] = key.split(':');
+      if (eventId) {
+        targetPairs.set(key, {
+          eventId,
+          round: roundRaw === 'finals' ? 'finals' : 'prelims',
+        });
+      }
+    }
+
+    const folders: Array<{
+      eventId: string;
+      eventName: string;
+      round: 'prelims' | 'finals';
+      folderId: string;
+      folderName: string;
+      folderUrl: string;
+      copiedCount: number;
+      skippedExistingCount: number;
+      removedCount: number;
+      totalShortlistedFiles: number;
+    }> = [];
+    let totalCopiedCount = 0;
+    let totalSkippedCount = 0;
+    let totalRemovedCount = 0;
+    let totalFilesCount = 0;
+
+    for (const target of targetPairs.values()) {
+      const ev = state.events.find((e) => e.id === target.eventId);
+      const res = this.syncFinalistDriveFolder(target.eventId, target.round);
+      totalCopiedCount += res.copiedCount;
+      totalSkippedCount += res.skippedExistingCount;
+      totalRemovedCount += res.removedCount;
+      totalFilesCount += res.totalShortlistedFiles;
+      folders.push({
+        eventId: target.eventId,
+        eventName: ev?.name ?? target.eventId,
+        round: target.round,
+        folderId: res.folderId,
+        folderName: res.folderName,
+        folderUrl: res.folderUrl,
+        copiedCount: res.copiedCount,
+        skippedExistingCount: res.skippedExistingCount,
+        removedCount: res.removedCount,
+        totalShortlistedFiles: res.totalShortlistedFiles,
+      });
+    }
+
+    return {
+      success: true,
+      foldersSynced: folders.length,
+      totalCopiedCount,
+      totalSkippedCount,
+      totalRemovedCount,
+      totalFilesCount,
+      warnings: [],
+      folders,
+    };
+  },
+
   getTeamHeadDriveFolders(eventId: string, round: SubmissionRound): TeamHeadDriveFolder[] {
     requireSandboxEventRole(eventId, 'team_head');
     const seen = new Set<string>();

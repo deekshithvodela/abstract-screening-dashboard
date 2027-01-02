@@ -216,5 +216,27 @@ export interface KritiReconcileResponse {
   results?: Array<{ external_ref: string; ok: boolean; error?: string; blind_code?: string }>;
 }
 
+export interface SyncAllFinalistFoldersResponse {
+  success: boolean;
+  foldersSynced: number;
+  totalCopiedCount: number;
+  totalSkippedCount: number;
+  totalRemovedCount: number;
+  totalFilesCount: number;
+  warnings: string[];
+  folders: Array<{
+    eventId: string;
+    eventName: string;
+    round: 'prelims' | 'finals';
+    folderId: string;
+    folderName: string;
+    folderUrl: string;
+    copiedCount: number;
+    skippedExistingCount: number;
+    removedCount: number;
+    totalShortlistedFiles: number;
+  }>;
+}
+
 
 
