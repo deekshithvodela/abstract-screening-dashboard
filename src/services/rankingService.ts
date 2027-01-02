@@ -1,5 +1,11 @@
 import { isLocalSandboxActive, localSandbox } from '../testing/localSandbox';
-import { EventAnalytics, RankingJudgeStat, RankingRow, SubmissionRound } from '../types/domain';
+import {
+  EventAnalytics,
+  FinalistDriveSyncResult,
+  RankingJudgeStat,
+  RankingRow,
+  SubmissionRound,
+} from '../types/domain';
 import { getSupabaseClient, invokeEdgeFunction } from './supabaseClient';
 
 export async function fetchEventRankings(
@@ -145,6 +151,20 @@ export async function revokeAllPublishedFinalists(
   return await invokeEdgeFunction('update-finalists', {
     event_id: eventId,
     mode: 'revoke_all_published',
+  });
+}
+
+export async function syncFinalistDriveFolder(
+  eventId: string,
+  round: SubmissionRound = 'prelims',
+): Promise<FinalistDriveSyncResult> {
+  if (isLocalSandboxActive()) {
+    return localSandbox.syncFinalistDriveFolder(eventId, round);
+  }
+  return await invokeEdgeFunction<FinalistDriveSyncResult>('update-finalists', {
+    event_id: eventId,
+    mode: 'sync_finalist_drive_folder',
+    round,
   });
 }
 

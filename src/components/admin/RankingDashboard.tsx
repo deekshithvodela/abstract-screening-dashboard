@@ -4,6 +4,7 @@ import {
   CheckSquare,
   Download,
   EyeOff,
+  FolderOpen,
   LockOpen,
   Megaphone,
   RotateCcw,
@@ -23,6 +24,7 @@ import {
   revokeAllPublishedFinalists,
   revokeIndividualFinalist,
   setRankingJudgeExclusion,
+  syncFinalistDriveFolder,
   toggleIndividualFinalist,
   updateFinalistsBatchRange,
 } from '../../services/rankingService';
@@ -324,6 +326,22 @@ export function RankingDashboard() {
     }
   };
 
+  const handleSyncFinalistDriveFolder = async () => {
+    if (!selectedEvent) return;
+    setBusyAction(true);
+    setError(null);
+    try {
+      const res = await syncFinalistDriveFolder(selectedEvent.id, selectedRound);
+      setStatusMsg(
+        `Finalists Drive folder "${res.folderName}" synced (${res.totalShortlistedFiles} file(s); ${res.copiedCount} copied, ${res.skippedExistingCount} already present, ${res.removedCount} removed). Anyone with the link can view.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sync Finalists Drive folder');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const showDepartment = selectedEvent?.requires_department !== false;
 
   const handleExportCsv = () => {
@@ -404,6 +422,17 @@ export function RankingDashboard() {
             >
               <Download size={14} aria-hidden="true" /> Export All Rankings
             </button>
+            {isAdmin && finalistCount > 0 && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busyAction}
+                onClick={handleSyncFinalistDriveFolder}
+                title="Copy shortlisted finalist files into finalist-<EventName> Drive folder with anyone-with-link access"
+              >
+                <FolderOpen size={14} aria-hidden="true" /> Sync Finalists Folder
+              </button>
+            )}
             {isAdmin && finalistCount > 0 && (
               <button
                 type="button"

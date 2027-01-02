@@ -1,5 +1,6 @@
 import { HttpError, requireAuthorisedProfile } from '../_shared/auth.ts';
 import { errorResponse, getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
+import { syncFinalistDriveFolder } from '../_shared/drive/FinalistFolderSync.ts';
 
 interface UpdateFinalistsBody {
   event_id: string;
@@ -9,7 +10,9 @@ interface UpdateFinalistsBody {
     | 'toggle_individual'
     | 'publish_shortlist'
     | 'revoke_individual'
-    | 'revoke_all_published';
+    | 'revoke_all_published'
+    | 'sync_finalist_drive_folder';
+  round?: 'prelims' | 'finals';
   rank_from?: number;
   rank_to?: number;
   include_ties?: boolean;
@@ -35,6 +38,16 @@ Deno.serve(async (req) => {
     if (!eventId) throw new HttpError('Missing event_id', 400, 'INVALID_INPUT');
 
     const nowIso = new Date().toISOString();
+
+    if (body.mode === 'sync_finalist_drive_folder') {
+      const round = body.round === 'finals' ? 'finals' : 'prelims';
+      const summary = await syncFinalistDriveFolder(adminClient, {
+        eventId,
+        round,
+        actorProfileId: profile.id,
+      });
+      return jsonResponse({ success: true, ...summary });
+    }
 
     if (body.mode === 'publish_shortlist') {
       const { data: updated, error } = await adminClient
@@ -81,7 +94,20 @@ Deno.serve(async (req) => {
         },
       });
 
-      return jsonResponse({ success: true, publishedCount: (updated ?? []).length });
+      const finalistFolder = await syncFinalistDriveFolder(adminClient, {
+        eventId,
+        round: body.round === 'finals' ? 'finals' : 'prelims',
+        actorProfileId: profile.id,
+      }).catch((syncErr) => {
+        console.warn('[update-finalists] finalist folder auto-sync warning:', syncErr);
+        return null;
+      });
+
+      return jsonResponse({
+        success: true,
+        publishedCount: (updated ?? []).length,
+        finalistFolder,
+      });
     }
 
     if (body.mode === 'revoke_all_published') {
@@ -123,7 +149,20 @@ Deno.serve(async (req) => {
         metadata: { revoked_count: (updated ?? []).length },
       });
 
-      return jsonResponse({ success: true, revokedCount: (updated ?? []).length });
+      const finalistFolder = await syncFinalistDriveFolder(adminClient, {
+        eventId,
+        round: body.round === 'finals' ? 'finals' : 'prelims',
+        actorProfileId: profile.id,
+      }).catch((syncErr) => {
+        console.warn('[update-finalists] finalist folder revoke sync warning:', syncErr);
+        return null;
+      });
+
+      return jsonResponse({
+        success: true,
+        revokedCount: (updated ?? []).length,
+        finalistFolder,
+      });
     }
 
     if (body.mode === 'revoke_individual') {
@@ -166,7 +205,16 @@ Deno.serve(async (req) => {
         metadata: { participant_id: body.participant_id, note: body.note ?? null },
       });
 
-      return jsonResponse({ success: true, updatedCount: 1 });
+      const finalistFolder = await syncFinalistDriveFolder(adminClient, {
+        eventId,
+        round: body.round === 'finals' ? 'finals' : 'prelims',
+        actorProfileId: profile.id,
+      }).catch((syncErr) => {
+        console.warn('[update-finalists] finalist folder individual revoke sync warning:', syncErr);
+        return null;
+      });
+
+      return jsonResponse({ success: true, updatedCount: 1, finalistFolder });
     }
 
     if (body.mode === 'toggle_individual') {

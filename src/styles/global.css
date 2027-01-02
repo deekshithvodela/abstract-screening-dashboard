@@ -1061,6 +1061,11 @@ input[type='file']::file-selector-button:hover:not(:disabled) {
   background: var(--surface-subtle);
 }
 
+.drive-folder-pill.finalists {
+  border-color: rgba(39, 174, 96, 0.55);
+  background: var(--success-card-bg);
+}
+
 .drive-folder-tag {
   font-size: 10px;
   font-weight: 700;
@@ -1074,6 +1079,11 @@ input[type='file']::file-selector-button:hover:not(:disabled) {
 .drive-folder-tag.active {
   background: var(--primary-soft);
   color: var(--primary-ink);
+}
+
+.drive-folder-tag.finalists {
+  background: var(--success-bg);
+  color: var(--success-text);
 }
 
 .drive-folder-tag.extra {

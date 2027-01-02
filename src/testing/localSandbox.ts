@@ -159,6 +159,10 @@ interface SandboxState {
     submission_round: SubmissionRound;
     judge_profile_id: string;
   }>;
+  finalistDriveFolders: Record<
+    string,
+    TeamHeadDriveFolder & { synced_files_count: number; copied_sub_ids: string[] }
+  >;
   storageOverview: StorageOverviewResponse;
   externalSources: ExternalDelegateSource[];
   usernamePasswords: Record<string, string>;
@@ -1300,6 +1304,7 @@ function createInitialState(
     submissions,
     evaluations,
     rankingExclusions: [],
+    finalistDriveFolders: {},
     storageOverview,
     externalSources,
     usernamePasswords: {},
@@ -3529,6 +3534,57 @@ export const localSandbox = {
     };
   },
 
+  syncFinalistDriveFolder(eventId: string, round: SubmissionRound = 'prelims') {
+    requireSandboxAdmin();
+    const ev = state.events.find((e) => e.id === eventId);
+    if (!ev) throw new Error('Event not found');
+    const shortlistedPids = new Set(
+      state.registrations
+        .filter((r) => r.event_id === eventId && r.status === 'active' && r.is_finalist)
+        .map((r) => r.profile_id),
+    );
+    const desiredSubs = state.submissions.filter(
+      (s) =>
+        s.event_id === eventId &&
+        s.submission_round === round &&
+        ['final', 'under_evaluation', 'evaluation_completed'].includes(s.status) &&
+        shortlistedPids.has(s.participant_id) &&
+        Boolean(s.drive_file_id),
+    );
+    const key = `${eventId}:${round}`;
+    const existing = state.finalistDriveFolders[key];
+    const cleanName = (ev.name || ev.slug).replace(/[\/\\:*?"<>|]/g, ' ').trim();
+    const folderName = `finalist-${cleanName || 'Event'}`;
+    const folderId = existing?.folder_id ?? `finalist-folder-${ev.slug}-${round}`;
+    const prevSet = new Set(existing?.copied_sub_ids ?? []);
+    const nextIds = desiredSubs.map((s) => s.id);
+    const nextSet = new Set(nextIds);
+    const copiedCount = nextIds.filter((id) => !prevSet.has(id)).length;
+    const skippedExistingCount = nextIds.length - copiedCount;
+    const removedCount = Array.from(prevSet).filter((id) => !nextSet.has(id)).length;
+
+    state.finalistDriveFolders[key] = {
+      folder_id: folderId,
+      label: folderName,
+      scope: 'finalists',
+      node_name: 'Google Drive Node A (Primary)',
+      synced_files_count: nextIds.length,
+      copied_sub_ids: nextIds,
+    };
+
+    return {
+      folderId,
+      folderName,
+      folderUrl: `https://drive.google.com/drive/folders/${folderId}`,
+      nodeName: 'Google Drive Node A (Primary)',
+      copiedCount,
+      skippedExistingCount,
+      removedCount,
+      totalShortlistedFiles: nextIds.length,
+      anyoneShared: true,
+    };
+  },
+
   getTeamHeadDriveFolders(eventId: string, round: SubmissionRound): TeamHeadDriveFolder[] {
     requireSandboxEventRole(eventId, 'team_head');
     const seen = new Set<string>();
@@ -3546,6 +3602,17 @@ export const localSandbox = {
           node_name: 'Google Drive Node A (Primary)',
         });
       }
+    }
+
+    const finalistFolder = state.finalistDriveFolders[`${eventId}:${round}`];
+    if (finalistFolder && !seen.has(finalistFolder.folder_id)) {
+      seen.add(finalistFolder.folder_id);
+      folders.push({
+        folder_id: finalistFolder.folder_id,
+        label: finalistFolder.label,
+        scope: 'finalists',
+        node_name: finalistFolder.node_name,
+      });
     }
 
     const extraCounts = new Map<string, number>();

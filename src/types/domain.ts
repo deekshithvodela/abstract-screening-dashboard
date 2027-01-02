@@ -392,8 +392,20 @@ export interface RankingJudgeStat {
 export interface TeamHeadDriveFolder {
   folder_id: string;
   label: string;
-  scope: 'event_round' | 'extra' | 'archive' | string;
+  scope: 'event_round' | 'finalists' | 'extra' | 'archive' | string;
   node_name: string;
+}
+
+export interface FinalistDriveSyncResult {
+  folderId: string;
+  folderName: string;
+  folderUrl: string;
+  nodeName: string;
+  copiedCount: number;
+  skippedExistingCount: number;
+  removedCount: number;
+  totalShortlistedFiles: number;
+  anyoneShared: boolean;
 }
 
 export interface ExternalDelegateSource {

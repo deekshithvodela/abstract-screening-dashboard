@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, BookmarkCheck, ChevronDown, ChevronRight, ExternalLink, FolderOpen, PlayCircle } from 'lucide-react';
+import { Archive, Award, BookmarkCheck, ChevronDown, ChevronRight, ExternalLink, FolderOpen, PlayCircle, RefreshCw } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { isVideoSubmissionType } from '../../config/fileTypes';
 import { useAuth } from '../../hooks/useAuth';
@@ -12,7 +12,7 @@ import {
   submitJudgeEvaluation,
   warmScreeningPreviews,
 } from '../../services/evaluationService';
-import { fetchRankingJudgeStats } from '../../services/rankingService';
+import { fetchRankingJudgeStats, syncFinalistDriveFolder } from '../../services/rankingService';
 import {
   clearScreeningMediaCache,
   prefetchScreeningMediaQueue,
@@ -105,6 +105,8 @@ export function ScreeningWorkspace() {
   );
   const [mobileDriveFoldersOpen, setMobileDriveFoldersOpen] = useState(false);
   const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
+  const [syncingFinalistFolder, setSyncingFinalistFolder] = useState(false);
+  const [finalistFolderNotice, setFinalistFolderNotice] = useState<string | null>(null);
   const autoPositionedContextRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -216,6 +218,24 @@ export function ScreeningWorkspace() {
   useEffect(() => {
     loadWorkspace();
   }, [loadWorkspace]);
+
+  const handleSyncFinalistFolder = useCallback(async () => {
+    if (!selectedEvent) return;
+    setSyncingFinalistFolder(true);
+    setError(null);
+    try {
+      const res = await syncFinalistDriveFolder(selectedEvent.id, selectedRound);
+      const folders = await fetchTeamHeadDriveFolders(selectedEvent.id, selectedRound);
+      setTeamHeadDriveFolders(folders);
+      setFinalistFolderNotice(
+        `Synced ${res.totalShortlistedFiles} finalist file(s) to "${res.folderName}" (${res.copiedCount} copied, anyone with link can view).`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sync finalists folder');
+    } finally {
+      setSyncingFinalistFolder(false);
+    }
+  }, [selectedEvent, selectedRound]);
 
   const visibleJudgeQueue = useMemo(
     () =>
@@ -534,49 +554,106 @@ export function ScreeningWorkspace() {
               <span style={{ fontSize: '12.5px', fontWeight: 700 }}>
                 Google Drive Folders
               </span>
-              <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                {selectedEvent.name} • {selectedRound === 'finals' ? 'Finals' : 'Prelims'}
-              </span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                  {selectedEvent.name} • {selectedRound === 'finals' ? 'Finals' : 'Prelims'}
+                </span>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={syncingFinalistFolder}
+                    onClick={handleSyncFinalistFolder}
+                  >
+                    <RefreshCw size={12} aria-hidden="true" />
+                    {syncingFinalistFolder ? 'Syncing Finalists…' : 'Sync Finalists Folder'}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
-          {(!isMobileCompact || mobileDriveFoldersOpen) &&
-            (teamHeadDriveFolders.length > 0 ? (
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                {teamHeadDriveFolders.map((folder) => {
-                  const isArchive = folder.scope === 'archive';
-                  const isExtra = folder.scope === 'extra';
-                  return (
-                    <a
-                      key={`${folder.scope}-${folder.folder_id}`}
-                      href={buildDriveFolderUrl(folder.folder_id)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`btn btn-sm ${isArchive ? 'drive-folder-pill archive' : isExtra ? 'drive-folder-pill extra' : 'drive-folder-pill active'}`}
-                      title={
-                        isArchive
-                          ? 'Older superseded submission files moved to archive/'
-                          : isExtra
-                            ? 'Active additional upload slot folder'
-                            : 'Current event round submission folder'
-                      }
-                    >
-                      {isArchive ? <Archive size={13} /> : <FolderOpen size={13} />}
-                      <span className={`drive-folder-tag ${isArchive ? 'archive' : isExtra ? 'extra' : 'active'}`}>
-                        {isArchive ? 'Archive' : isExtra ? 'Slot' : 'Active'}
-                      </span>
-                      <span>{folder.label}</span>
-                      <ExternalLink size={11} />
-                    </a>
-                  );
-                })}
-              </div>
-            ) : (
-              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                No files uploaded to Drive for this round yet — once submissions arrive (or Admin runs
-                Sync Folder Access under Storage Nodes), clickable event folder links appear here.
-              </span>
-            ))}
+          {(!isMobileCompact || mobileDriveFoldersOpen) && (
+            <>
+              {isMobileCompact && isAdmin && (
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={syncingFinalistFolder}
+                    onClick={handleSyncFinalistFolder}
+                  >
+                    <RefreshCw size={12} aria-hidden="true" />
+                    {syncingFinalistFolder ? 'Syncing Finalists…' : 'Sync Finalists Folder'}
+                  </button>
+                </div>
+              )}
+
+              {finalistFolderNotice && (
+                <div className="alert success" role="status" style={{ margin: 0, padding: '6px 10px', fontSize: '12px' }}>
+                  {finalistFolderNotice}
+                </div>
+              )}
+
+              {teamHeadDriveFolders.length > 0 ? (
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  {teamHeadDriveFolders.map((folder) => {
+                    const isArchive = folder.scope === 'archive';
+                    const isExtra = folder.scope === 'extra';
+                    const isFinalists = folder.scope === 'finalists';
+                    return (
+                      <a
+                        key={`${folder.scope}-${folder.folder_id}`}
+                        href={buildDriveFolderUrl(folder.folder_id)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`btn btn-sm ${
+                          isArchive
+                            ? 'drive-folder-pill archive'
+                            : isFinalists
+                              ? 'drive-folder-pill finalists'
+                              : isExtra
+                                ? 'drive-folder-pill extra'
+                                : 'drive-folder-pill active'
+                        }`}
+                        title={
+                          isArchive
+                            ? 'Older superseded submission files moved to archive/'
+                            : isFinalists
+                              ? 'Shared copies of shortlisted finalist submissions (anyone with link can view)'
+                              : isExtra
+                                ? 'Active additional upload slot folder'
+                                : 'Current event round submission folder'
+                        }
+                      >
+                        {isArchive ? (
+                          <Archive size={13} />
+                        ) : isFinalists ? (
+                          <Award size={13} />
+                        ) : (
+                          <FolderOpen size={13} />
+                        )}
+                        <span
+                          className={`drive-folder-tag ${
+                            isArchive ? 'archive' : isFinalists ? 'finalists' : isExtra ? 'extra' : 'active'
+                          }`}
+                        >
+                          {isArchive ? 'Archive' : isFinalists ? 'Finalists' : isExtra ? 'Slot' : 'Active'}
+                        </span>
+                        <span>{folder.label}</span>
+                        <ExternalLink size={11} />
+                      </a>
+                    );
+                  })}
+                </div>
+              ) : (
+                <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                  No files uploaded to Drive for this round yet — once submissions arrive (or Admin runs
+                  Sync Folder Access under Storage Nodes), clickable event folder links appear here.
+                </span>
+              )}
+            </>
+          )}
         </div>
       )}
 
